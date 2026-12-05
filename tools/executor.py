@@ -1,7 +1,4 @@
-import json
-import os
 import platform
-import re
 import shutil
 import subprocess
 import webbrowser
@@ -31,6 +28,58 @@ class ToolExecutor:
             "open_application": self.open_application,
             "open_folder": self.open_folder,
             "get_current_time": self.get_current_time
+        }
+
+        self.application_allowlist = {
+            "chrome": [
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+            ],
+            "edge": [
+                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+            ],
+            "vscode": [
+                r"C:\Users\praba\AppData\Local\Programs\Microsoft VS Code\Code.exe"
+            ],
+            "pycharm": ["pycharm64.exe"],
+            "chatgpt": [
+                "explorer.exe",
+                r"shell:AppsFolder\OpenAI.ChatGPT-Desktop_2p2nqsd0c76g0!ChatGPT"
+            ],
+            "notepad": ["notepad.exe"],
+            "calculator": ["calc.exe"],
+            "explorer": ["explorer.exe"],
+            "task manager": ["taskmgr.exe"],
+            "cmd": ["cmd.exe"],
+            "powershell": ["powershell.exe"],
+            "word": [
+                r"C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE"
+            ],
+            "excel": [
+                r"C:\Program Files\Microsoft Office\root\Office16\EXCEL.EXE"
+            ],
+            "powerpoint": [
+                r"C:\Program Files\Microsoft Office\root\Office16\POWERPNT.EXE"
+            ],
+            "telegram": [
+                "explorer.exe",
+                r"shell:AppsFolder\TelegramMessengerLLP.TelegramDesktop_t4vj0pshhgkwm!Telegram.TelegramDesktop.Store"
+            ]
+        }
+
+        self.application_aliases = {
+            "microsoft word": "word",
+            "ms word": "word",
+            "word app": "word",
+            "microsoft excel": "excel",
+            "ms excel": "excel",
+            "excel app": "excel",
+            "microsoft powerpoint": "powerpoint",
+            "ms powerpoint": "powerpoint",
+            "power point": "powerpoint",
+            "powerpoint app": "powerpoint",
+            "telegram desktop": "telegram",
+            "telegram app": "telegram",
+            "telegram application": "telegram",
         }
 
         # FOLDER ALLOWLIST
@@ -246,147 +295,35 @@ class ToolExecutor:
     # ======================================
 
     def open_application(self, application):
-        requested_name = self._normalize_application_name(application)
-        if not requested_name:
-            raise ValueError("Application name cannot be empty.")
+        application = application.lower().strip()
+        application = self.application_aliases.get(
+            application,
+            application,
+        )
 
-        shortcut = self._find_start_menu_shortcut(requested_name)
-        if shortcut is not None:
-            os.startfile(str(shortcut))
-            launched_name = shortcut.stem
-        else:
-            app_id, launched_name = self._find_packaged_application(
-                requested_name
+        if application not in self.application_allowlist:
+            raise ValueError(
+                f"Application not allowed: {application}"
             )
-            if app_id is None:
-                raise ValueError(
-                    f"No installed Start Menu application matched '{application}'."
-                )
 
-            self._launch_packaged_application(app_id)
+        command = self.application_allowlist[application]
+
+        if application == "settings":
+            subprocess.Popen(
+                ["explorer.exe", "ms-settings:"],
+                shell=False
+            )
+        else:
+            subprocess.Popen(
+                command,
+                shell=False,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL
+            )
 
         return {
-            "message": f"{launched_name} launch requested."
+            "message": f"{application} launch requested."
         }
-
-    @staticmethod
-    def _launch_packaged_application(app_id):
-        subprocess.Popen(
-            ["explorer.exe", f"shell:AppsFolder\\{app_id}"],
-            shell=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-
-    @staticmethod
-    def _normalize_application_name(name):
-        words = re.sub(r"[^a-z0-9]+", " ", name.casefold()).split()
-        while words and words[-1] in {"app", "application", "desktop"}:
-            words.pop()
-        return " ".join(words)
-
-    @classmethod
-    def _application_name_matches(cls, requested_name, installed_name):
-        installed_name = cls._normalize_application_name(installed_name)
-        return (
-            requested_name == installed_name
-            or requested_name.endswith(f" {installed_name}")
-        )
-
-    def _find_start_menu_shortcut(self, requested_name):
-        appdata = os.environ.get("APPDATA")
-        program_data = os.environ.get("PROGRAMDATA")
-        start_menu_roots = [
-            Path(folder) / "Microsoft" / "Windows" / "Start Menu" / "Programs"
-            for folder in (appdata, program_data)
-            if folder
-        ]
-
-        matches = []
-        for root in start_menu_roots:
-            if root.is_dir():
-                matches.extend(
-                    shortcut
-                    for shortcut in root.rglob("*.lnk")
-                    if self._application_name_matches(
-                        requested_name,
-                        shortcut.stem,
-                    )
-                )
-
-        if not matches:
-            return None
-
-        longest_match = max(
-            len(self._normalize_application_name(path.stem))
-            for path in matches
-        )
-        best_matches = [
-            path
-            for path in matches
-            if len(self._normalize_application_name(path.stem))
-            == longest_match
-        ]
-        if len(best_matches) > 1:
-            raise ValueError(
-                f"Multiple installed applications matched '{requested_name}'."
-            )
-        return best_matches[0]
-
-    def _find_packaged_application(self, requested_name):
-        command = (
-            "Get-StartApps | Select-Object Name, AppID | "
-            "ConvertTo-Json -Compress"
-        )
-        result = subprocess.run(
-            [
-                "powershell.exe",
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                command,
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        apps = json.loads(result.stdout) if result.stdout.strip() else []
-        if isinstance(apps, dict):
-            apps = [apps]
-
-        matches = [
-            app
-            for app in apps
-            if isinstance(app, dict)
-            and isinstance(app.get("Name"), str)
-            and isinstance(app.get("AppID"), str)
-            and self._application_name_matches(
-                requested_name,
-                app["Name"],
-            )
-        ]
-        if not matches:
-            return None, None
-
-        longest_match = max(
-            len(self._normalize_application_name(app["Name"]))
-            for app in matches
-        )
-        best_matches = [
-            app
-            for app in matches
-            if len(self._normalize_application_name(app["Name"]))
-            == longest_match
-        ]
-        app_ids = {app["AppID"] for app in best_matches}
-        if len(app_ids) > 1:
-            raise ValueError(
-                f"Multiple installed applications matched '{requested_name}'."
-            )
-
-        app = best_matches[0]
-        return app["AppID"], app["Name"]
 
     # ======================================
     # TOOL 4: OPEN FOLDER

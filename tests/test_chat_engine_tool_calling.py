@@ -1,5 +1,4 @@
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
 from ai.chat_engine import ChatEngine
@@ -62,16 +61,14 @@ class ChatEngineToolCallingTests(unittest.TestCase):
         try:
             engine.start_session("test")
 
-            with patch(
-                "tools.executor.ToolExecutor._find_start_menu_shortcut",
-                return_value=Path("Notepad.lnk"),
-            ), patch("tools.executor.os.startfile") as startfile:
+            with patch("tools.executor.subprocess.Popen") as popen:
                 response = engine.send_message("test", "Open Notepad")
         finally:
             engine.close()
 
         self.assertEqual(response, "Notepad is open.")
-        startfile.assert_called_once_with("Notepad.lnk")
+        popen.assert_called_once()
+        self.assertEqual(popen.call_args.args[0], ["notepad.exe"])
         self.assertEqual(len(client.calls), 2)
 
         second_request = client.calls[1]
