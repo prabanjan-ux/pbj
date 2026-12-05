@@ -1,16 +1,46 @@
-# This is a sample Python script.
-
-# Press Shift+F10 to execute it or replace it with your code.
-# Press Double Shift to search everywhere for classes, files, tool windows, actions, and settings.
+from ai.chat_engine import ChatEngine
 
 
-def print_hi(name):
-    # Use a breakpoint in the code line below to debug your script.
-    print(f'Hi, {name}')  # Press Ctrl+F8 to toggle the breakpoint.
+def main():
+    print("=" * 45)
+    print("          PBJ AI ASSISTANT")
+    print("=" * 45)
+
+    engine = ChatEngine()
+    try:
+        if not engine.client.check_connection():
+            print("Error: Ollama is not running.")
+            return
+
+        if not engine.client.model_available():
+            print("Error: Configured model is unavailable.")
+            return
+
+        print("\nPBJ is ready!")
+
+        session_id = "default"
+        engine.start_session(session_id)
+
+        print("\nType 'exit' to quit.")
+        print("Type 'clear' to reset conversation.")
+
+        while True:
+            user_input = input("\nYou: ").strip()
+
+            if user_input.lower() == "exit":
+                print("\nPBJ: Goodbye!")
+                break
+
+            if user_input.lower() == "clear":
+                engine.clear_conversation(session_id)
+                print("\nPBJ: Conversation cleared.")
+                continue
+
+            response = engine.send_message(session_id, user_input)
+            print("\nPBJ:", response)
+    finally:
+        engine.close()
 
 
-# Press the green button in the gutter to run the script.
-if __name__ == '__main__':
-    print_hi('PyCharm')
-
-# See PyCharm help at https://www.jetbrains.com/help/pycharm/
+if __name__ == "__main__":
+    main()
