@@ -62,9 +62,9 @@ def get_default_tools():
             name="open_website",
 
             description=(
-                "Open a website URL in the default browser only when the user "
-                "asks to open a website or link. Do not use this to launch a "
-                "desktop application."
+                "Open a URL in the default browser only when the user explicitly "
+                "asks for a website, link, or browser page. Do not use this for "
+                "a named desktop application, even if it has a website."
             ),
 
             parameters={
@@ -93,9 +93,10 @@ def get_default_tools():
 
             description=(
                 "Launch an installed, allowlisted Windows application by name. "
-                "Use this when the user asks to open, run, or launch a desktop "
-                "application. Pass the requested application name and do not "
-                "use the website tool unless the user asks for a website or link."
+                "Always use this when the user asks to open, run, or launch a "
+                "named application, even if it also has a website. Pass the "
+                "requested application name. Do not answer that no app tool is "
+                "available without first trying this tool."
             ),
 
             parameters={

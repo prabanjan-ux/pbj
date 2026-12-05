@@ -1,8 +1,12 @@
+import logging
+
 from ai.ollama_client import OllamaClient
 
 from .agent_loop import AgentLoop
 from .context_manager import ContextManager
 from .state import AgentState
+
+logger = logging.getLogger(__name__)
 
 
 class PBJAgent:
@@ -67,6 +71,10 @@ class PBJAgent:
 
             state.add_error(str(error))
             state.set_status("failed")
+            logger.error(
+                "Agent run failed: error_type=%s",
+                type(error).__name__,
+            )
 
             return {
                 "success": False,

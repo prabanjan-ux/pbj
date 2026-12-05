@@ -29,6 +29,8 @@ _REQUIRED_FIELDS = {
         "level": str,
         "directory": str,
         "filename": str,
+        "max_bytes": int,
+        "backup_count": int,
     },
     "assistant": {
         "name": str,

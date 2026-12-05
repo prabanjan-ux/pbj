@@ -18,6 +18,8 @@ logging:
   level: INFO
   directory: logs
   filename: pbj.log
+  max_bytes: 5242880
+  backup_count: 3
 
 assistant:
   name: PBJ

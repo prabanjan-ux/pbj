@@ -1,3 +1,4 @@
+import logging
 import platform
 import shutil
 import subprocess
@@ -9,6 +10,8 @@ from urllib.parse import urlparse
 
 from .registry import ToolRegistry
 from .permissions import PermissionManager
+
+logger = logging.getLogger(__name__)
 
 
 class ToolExecutor:
@@ -80,6 +83,9 @@ class ToolExecutor:
             "telegram desktop": "telegram",
             "telegram app": "telegram",
             "telegram application": "telegram",
+            "chat gpt": "chatgpt",
+            "chatgpt desktop": "chatgpt",
+            "openai chatgpt": "chatgpt",
         }
 
         # FOLDER ALLOWLIST
@@ -102,6 +108,7 @@ class ToolExecutor:
             # 1. Check registration
 
             if not self.registry.exists(tool_name):
+                logger.warning("Rejected request for an unregistered tool")
                 return {
                     "success": False,
                     "error": f"Unknown tool: {tool_name}"
@@ -121,6 +128,10 @@ class ToolExecutor:
             )
 
             if validation_error:
+                logger.warning(
+                    "Tool arguments rejected: tool=%s",
+                    definition.name,
+                )
                 return {
                     "success": False,
                     "error": validation_error
@@ -133,6 +144,10 @@ class ToolExecutor:
             )
 
             if not allowed:
+                logger.warning(
+                    "Tool permission denied: tool=%s",
+                    definition.name,
+                )
                 return {
                     "success": False,
                     "error": "Permission denied or confirmation rejected."
@@ -143,6 +158,10 @@ class ToolExecutor:
             handler = self.handlers.get(tool_name)
 
             if handler is None:
+                logger.error(
+                    "Registered tool has no handler: tool=%s",
+                    definition.name,
+                )
                 return {
                     "success": False,
                     "error": "Tool handler not implemented."
@@ -159,6 +178,16 @@ class ToolExecutor:
             }
 
         except Exception as error:
+            safe_tool_name = (
+                tool_name
+                if isinstance(tool_name, str) and self.registry.exists(tool_name)
+                else "unknown"
+            )
+            logger.error(
+                "Tool execution raised an exception: tool=%s error_type=%s",
+                safe_tool_name,
+                type(error).__name__,
+            )
 
             return {
                 "success": False,

@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 from agent import ContextManager as AgentContextManager
@@ -10,6 +11,8 @@ from tools import (
     ToolRegistry,
     get_default_tools,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class ChatEngine:
@@ -66,6 +69,7 @@ class ChatEngine:
             self.start_session(session_id)
 
         user_message = user_message.strip()
+        logger.debug("Processing chat request")
         result = self._agents[session_id].chat(user_message)
 
         if result.get("success"):
@@ -82,7 +86,7 @@ class ChatEngine:
             )
             return response
 
-        print(f"Chat Engine Error: {result.get('error', 'Unknown error')}")
+        logger.error("Chat request failed")
         return "I'm having trouble processing your request."
 
     def clear_conversation(self, session_id):

@@ -1,4 +1,10 @@
+import logging
+import re
+import time
+
 from .state import AgentState
+
+logger = logging.getLogger(__name__)
 
 
 class AgentLoop:
@@ -42,15 +48,36 @@ class AgentLoop:
         while state.can_continue():
 
             state.increment_iteration()
+            logger.debug(
+                "Agent iteration started: iteration=%d",
+                state.iteration,
+            )
 
             # ----------------------------------
             # STEP 1: SEND REQUEST TO OLLAMA
             # ----------------------------------
 
+            tool_choice = None
+            if (
+                state.iteration == 1
+                and self._is_application_launch_request(state.user_input)
+            ):
+                tool_choice = {
+                    "type": "function",
+                    "function": {"name": "open_application"},
+                }
+
+            request_started = time.perf_counter()
             response = self.client.chat_with_tools(
                 messages=self.context_manager.get_messages(),
                 tools=self.registry.get_ollama_tools(),
                 model=self.model,
+                tool_choice=tool_choice,
+            )
+            logger.debug(
+                "Ollama agent request completed: iteration=%d duration_ms=%.1f",
+                state.iteration,
+                (time.perf_counter() - request_started) * 1000,
             )
 
             message = response["message"]
@@ -60,6 +87,25 @@ class AgentLoop:
             # ----------------------------------
 
             tool_calls = message.get("tool_calls") or []
+            if not tool_calls and tool_choice is not None:
+                application = self._extract_application_name(
+                    state.user_input
+                )
+                if application:
+                    tool_calls = [
+                        {
+                            "id": "pbj-application-launch",
+                            "function": {
+                                "name": "open_application",
+                                "arguments": {"application": application},
+                            },
+                        }
+                    ]
+                    message = {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": tool_calls,
+                    }
 
             # Preserve the complete assistant message,
             # including tool calls, in conversation history.
@@ -91,7 +137,6 @@ class AgentLoop:
                     "executed_tools": state.executed_tools,
 
                     "state": state
-
                 }
 
             # ----------------------------------
@@ -110,9 +155,19 @@ class AgentLoop:
 
                 # Execute selected tool
 
+                tool_started = time.perf_counter()
                 result = self.executor.execute(
                     tool_name,
                     arguments
+                )
+                safe_tool_name = (
+                    tool_name if self.registry.exists(tool_name) else "unknown"
+                )
+                logger.info(
+                    "Tool execution completed: tool=%s success=%s duration_ms=%.1f",
+                    safe_tool_name,
+                    bool(result.get("success")),
+                    (time.perf_counter() - tool_started) * 1000,
                 )
 
                 # Track execution
@@ -163,3 +218,43 @@ class AgentLoop:
             "state": state
 
         }
+
+    @staticmethod
+    def _is_application_launch_request(user_input):
+        normalized_input = user_input.casefold()
+        if re.search(
+            r"\b(website|web\s*page|webpage|url|link)\b|"
+            r"\bin (the |a )?browser\b",
+            normalized_input,
+        ):
+            return False
+
+        return (
+            re.search(r"\b(open|launch|start|run)\b", normalized_input)
+            is not None
+        )
+
+    @staticmethod
+    def _extract_application_name(user_input):
+        match = re.search(
+            r"\b(open|launch|start|run)\s+(?:the\s+)?(.+)$",
+            user_input.strip(),
+            re.IGNORECASE,
+        )
+        if not match:
+            return None
+
+        application = re.sub(r"[.!?,;:]+$", "", match.group(2)).strip()
+        application = re.sub(
+            r"\s+(?:(?:desktop)\s+)?(?:app|application)$",
+            "",
+            application,
+            flags=re.IGNORECASE,
+        ).strip()
+        application = re.sub(
+            r"\s+please$",
+            "",
+            application,
+            flags=re.IGNORECASE,
+        ).strip()
+        return application or None

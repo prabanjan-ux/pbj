@@ -90,10 +90,21 @@ class OllamaClientModelAvailabilityTests(unittest.TestCase):
                 messages,
                 tools,
                 model="test-model",
+                tool_choice={
+                    "type": "function",
+                    "function": {"name": "open_application"},
+                },
             )
 
         payload = post.call_args.kwargs["json"]
         self.assertEqual(payload["model"], "test-model")
         self.assertEqual(payload["messages"], messages)
         self.assertEqual(payload["tools"], tools)
+        self.assertEqual(
+            payload["tool_choice"],
+            {
+                "type": "function",
+                "function": {"name": "open_application"},
+            },
+        )
         self.assertEqual(result, tool_response)
