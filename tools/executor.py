@@ -10,6 +10,23 @@ from urllib.parse import urlparse
 
 from .registry import ToolRegistry
 from .permissions import PermissionManager
+from .files import manager as file_manager
+from .system import monitoring
+from .windows.applications import (
+    close_application as close_windows_application,
+    close_application_by_title,
+    discover_applications,
+    is_application_running,
+    launch_application,
+)
+from .windows import clipboard, keyboard, mouse, screenshots, windows
+from .windows.processes import (
+    close_process,
+    get_process_details,
+    list_processes,
+    search_process,
+    terminate_process,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -29,8 +46,76 @@ class ToolExecutor:
             "get_system_info": self.get_system_info,
             "open_website": self.open_website,
             "open_application": self.open_application,
+            "close_application": self.close_application,
             "open_folder": self.open_folder,
-            "get_current_time": self.get_current_time
+            "get_current_time": self.get_current_time,
+            "get_detailed_system_info": monitoring.get_system_info,
+            "get_cpu_usage": monitoring.get_cpu_usage,
+            "get_memory_info": monitoring.get_memory_info,
+            "get_storage_info": monitoring.get_storage_info,
+            "get_battery_info": monitoring.get_battery_info,
+            "get_network_info": monitoring.get_network_info,
+            "get_gpu_info": monitoring.get_gpu_info,
+            "get_full_system_report": monitoring.get_full_system_report,
+            "launch_pbj_browser": self.launch_pbj_browser,
+            "close_pbj_browser": self.close_pbj_browser,
+            "get_pbj_browser_status": self.get_pbj_browser_status,
+            "is_application_running": is_application_running,
+            "discover_applications": discover_applications,
+            "list_processes": list_processes,
+            "search_process": search_process,
+            "get_process_details": get_process_details,
+            "terminate_process": lambda pid, force=False: terminate_process(
+                pid, confirm=True, force=force
+            ),
+            "close_process": lambda pid, force=False: close_process(
+                pid, confirm=True, force=force
+            ),
+            "get_all_windows": windows.get_all_windows,
+            "get_active_window": self._get_active_window,
+            "switch_window": lambda title: self._window_action(windows.switch_window, title),
+            "minimize_window": lambda title: self._window_action(windows.minimize_window, title),
+            "maximize_window": lambda title: self._window_action(windows.maximize_window, title),
+            "restore_window": lambda title: self._window_action(windows.restore_window, title),
+            "minimize_active_window": self._minimize_active_window,
+            "type_text": self._type_text,
+            "press_key": self._press_key,
+            "hotkey": self._hotkey,
+            "move_mouse": mouse.move_mouse,
+            "click_mouse": mouse.click_mouse,
+            "double_click": mouse.double_click,
+            "right_click": mouse.right_click,
+            "scroll_mouse": mouse.scroll_mouse,
+            "drag_mouse": mouse.drag_mouse,
+            "get_mouse_position": mouse.get_mouse_position,
+            "copy_to_clipboard": self._copy_to_clipboard,
+            "read_clipboard": self._read_clipboard,
+            "clear_clipboard": self._clear_clipboard,
+            "take_screenshot": screenshots.take_screenshot,
+            "get_current_directory": file_manager.get_current_directory,
+            "list_directory": file_manager.list_directory,
+            "search_files": file_manager.search_files,
+            "locate_item": file_manager.locate_item,
+            "open_file": file_manager.open_file,
+            "open_file_with": file_manager.open_file_with,
+            "open_managed_folder": file_manager.open_folder,
+            "reveal_item": file_manager.reveal_item,
+            "create_file": self._create_file,
+            "create_folder": file_manager.create_folder,
+            "create_nested_folders": file_manager.create_nested_folders,
+            "rename_item": self._rename_item,
+            "move_item": self._move_item,
+            "copy_item": self._copy_item,
+            "delete_item": self._delete_item,
+            "get_file_info": file_manager.get_file_info,
+            "get_folder_size": file_manager.get_folder_size,
+            "find_empty_folders": file_manager.find_empty_folders,
+            "find_large_files": file_manager.find_large_files,
+            "find_old_files": file_manager.find_old_files,
+            "find_duplicates": file_manager.find_duplicates,
+            "preview_organize_directory": self._preview_organize_directory,
+            "organize_directory": self._organize_directory,
+            "create_backup": self._create_backup,
         }
 
         self.application_allowlist = {
@@ -88,6 +173,23 @@ class ToolExecutor:
             "openai chatgpt": "chatgpt",
         }
 
+        self.application_process_names = {
+            "chrome": "chrome.exe",
+            "edge": "msedge.exe",
+            "vscode": "Code.exe",
+            "pycharm": "pycharm64.exe",
+            "chatgpt": "ChatGPT.exe",
+            "notepad": "notepad.exe",
+            "calculator": "CalculatorApp.exe",
+            "task manager": "Taskmgr.exe",
+            "cmd": "cmd.exe",
+            "powershell": "powershell.exe",
+            "word": "WINWORD.EXE",
+            "excel": "EXCEL.EXE",
+            "powerpoint": "POWERPNT.EXE",
+            "telegram": "Telegram.exe",
+        }
+
         # FOLDER ALLOWLIST
         # ======================================
 
@@ -140,7 +242,8 @@ class ToolExecutor:
             # 4. Check permission
 
             allowed = self.permissions.check_permission(
-                definition
+                definition,
+                arguments,
             )
 
             if not allowed:
@@ -170,6 +273,15 @@ class ToolExecutor:
             # 6. Execute
 
             result = handler(**arguments)
+
+            if isinstance(result, dict) and result.get("success") is False:
+                error = result.get("error") or result.get("message") or "Tool failed."
+                return {
+                    "success": False,
+                    "tool": tool_name,
+                    "error": error,
+                    "data": result,
+                }
 
             return {
                 "success": True,
@@ -335,23 +447,35 @@ class ToolExecutor:
                 f"Application not allowed: {application}"
             )
 
-        command = self.application_allowlist[application]
-
-        if application == "settings":
-            subprocess.Popen(
-                ["explorer.exe", "ms-settings:"],
-                shell=False
-            )
-        else:
-            subprocess.Popen(
-                command,
-                shell=False,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL
-            )
+        result = launch_application(
+            application,
+            self.application_allowlist,
+        )
+        if not result["success"]:
+            raise RuntimeError(result["message"])
 
         return {
-            "message": f"{application} launch requested."
+            "message": result["message"]
+        }
+
+    def close_application(self, application):
+        application = application.lower().strip()
+        application = self.application_aliases.get(
+            application,
+            application,
+        )
+        process_name = self.application_process_names.get(application)
+        if process_name is not None:
+            result = close_windows_application(process_name)
+            if result["success"]:
+                return {"message": result["message"]}
+
+        result = close_application_by_title(application)
+        if not result["success"]:
+            raise RuntimeError(result["message"])
+
+        return {
+            "message": result["message"]
         }
 
     # ======================================
@@ -397,3 +521,109 @@ class ToolExecutor:
             "time": now.strftime("%H:%M:%S"),
             "timezone": str(now.tzinfo)
         }
+
+    def launch_pbj_browser(self):
+        from .browser.foundation import launch_browser
+
+        return launch_browser()
+
+    def close_pbj_browser(self):
+        from .browser.foundation import close_browser
+
+        return close_browser()
+
+    def get_pbj_browser_status(self):
+        from .browser.foundation import get_browser_status
+
+        return get_browser_status()
+
+    @staticmethod
+    def _window_action(action, title):
+        return ToolExecutor._check_text_result(action(title))
+
+    @staticmethod
+    def _minimize_active_window():
+        return ToolExecutor._check_text_result(windows.minimize_active_window())
+
+    @staticmethod
+    def _get_active_window():
+        return ToolExecutor._check_text_result(windows.get_active_window())
+
+    @staticmethod
+    def _check_text_result(result):
+        if result.startswith(("Could not ", "No active window found.")):
+            raise RuntimeError(result)
+        return result
+
+    @staticmethod
+    def _type_text(text):
+        return ToolExecutor._check_text_result(keyboard.type_text(text))
+
+    @staticmethod
+    def _press_key(key):
+        return ToolExecutor._check_text_result(keyboard.press_key(key))
+
+    @staticmethod
+    def _hotkey(keys):
+        return ToolExecutor._check_text_result(keyboard.hotkey(*keys))
+
+    @staticmethod
+    def _copy_to_clipboard(text):
+        result = clipboard.copy_to_clipboard(text)
+        if result.startswith("Could not ") or result.startswith("Invalid "):
+            raise RuntimeError(result)
+        return result
+
+    @staticmethod
+    def _read_clipboard():
+        result = clipboard.read_clipboard()
+        if result.startswith("Could not read clipboard:"):
+            raise RuntimeError(result)
+        return result
+
+    @staticmethod
+    def _clear_clipboard():
+        result = clipboard.clear_clipboard()
+        if result.startswith("Could not "):
+            raise RuntimeError(result)
+        return result
+
+    @staticmethod
+    def _create_file(path, content=""):
+        return file_manager.create_file(path, content=content)
+
+    @staticmethod
+    def _rename_item(path, new_name):
+        return file_manager.rename_item(path, new_name, confirmed=True)
+
+    @staticmethod
+    def _move_item(source, destination):
+        return file_manager.move_item(source, destination, confirmed=True)
+
+    @staticmethod
+    def _copy_item(source, destination):
+        return file_manager.copy_item(source, destination, confirmed=True)
+
+    @staticmethod
+    def _delete_item(path):
+        return file_manager.delete_item(path, confirmed=True)
+
+    @staticmethod
+    def _preview_organize_directory(path, mode="extension", max_files=500):
+        return file_manager.organize_directory(
+            path, mode=mode, preview_only=True, max_files=max_files
+        )
+
+    @staticmethod
+    def _organize_directory(path, mode="extension", max_files=500):
+        return file_manager.organize_directory(
+            path,
+            mode=mode,
+            confirmed=True,
+            preview_only=False,
+            max_files=max_files,
+        )
+
+    @staticmethod
+    def _create_backup(source, destination):
+        return file_manager.create_backup(source, destination, confirmed=True)

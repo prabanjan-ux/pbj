@@ -10,10 +10,17 @@ from config import OLLAMA_MODEL
 class FakeOllamaClient:
     model = OLLAMA_MODEL
 
-    def __init__(self, no_initial_tool_call=False):
+    def __init__(
+        self,
+        no_initial_tool_call=False,
+        tool_name="open_application",
+        application="notepad",
+    ):
         self.calls = []
         self.closed = False
         self.no_initial_tool_call = no_initial_tool_call
+        self.tool_name = tool_name
+        self.application = application
 
     def check_connection(self):
         return True
@@ -47,8 +54,8 @@ class FakeOllamaClient:
                     "tool_calls": [
                         {
                             "function": {
-                                "name": "open_application",
-                                "arguments": {"application": "notepad"},
+                                "name": self.tool_name,
+                                "arguments": {"application": self.application},
                             }
                         }
                     ],
@@ -59,8 +66,13 @@ class FakeOllamaClient:
             "message": {
                 "role": "assistant",
                 "content": (
-                    "Application launched."
+                    "Application closed."
                     if self.no_initial_tool_call
+                    and self.tool_name == "close_application"
+                    else "Application launched."
+                    if self.no_initial_tool_call
+                    else "Notepad is closed."
+                    if self.tool_name == "close_application"
                     else "Notepad is open."
                 ),
             }
@@ -83,6 +95,28 @@ class ChatEngineToolCallingTests(unittest.TestCase):
         self.assertFalse(
             AgentLoop._is_application_launch_request(
                 "Open ChatGPT in a browser"
+            )
+        )
+
+    def test_application_close_intent_excludes_windows_and_websites(self):
+        self.assertEqual(
+            AgentLoop._extract_application_close_name("Close Notepad"),
+            "Notepad",
+        )
+        self.assertEqual(
+            AgentLoop._extract_application_close_name(
+                "Please quit the Telegram desktop app."
+            ),
+            "Telegram",
+        )
+        self.assertIsNone(
+            AgentLoop._extract_application_close_name(
+                "Close the ChatGPT website"
+            )
+        )
+        self.assertIsNone(
+            AgentLoop._extract_application_close_name(
+                "Close the Notepad window"
             )
         )
 
@@ -144,6 +178,69 @@ class ChatEngineToolCallingTests(unittest.TestCase):
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+
+    def test_close_notepad_is_dispatched_and_returns_result_to_model(self):
+        client = FakeOllamaClient(
+            tool_name="close_application",
+            application="Notepad",
+        )
+        engine = ChatEngine(client=client)
+        try:
+            engine.start_session("close")
+
+            with patch(
+                "tools.executor.close_windows_application",
+                return_value={
+                    "success": True,
+                    "message": "notepad.exe closed successfully.",
+                },
+            ) as close:
+                response = engine.send_message("close", "Close Notepad")
+        finally:
+            engine.close()
+
+        self.assertEqual(response, "Notepad is closed.")
+        close.assert_called_once_with("notepad.exe")
+        self.assertEqual(
+            client.calls[0]["tool_choice"],
+            {
+                "type": "function",
+                "function": {"name": "close_application"},
+            },
+        )
+        self.assertTrue(
+            any(
+                tool["function"]["name"] == "close_application"
+                for tool in client.calls[0]["tools"]
+            )
+        )
+
+    def test_close_request_is_dispatched_if_model_ignores_tool_choice(self):
+        client = FakeOllamaClient(
+            no_initial_tool_call=True,
+            tool_name="close_application",
+            application="ChatGPT",
+        )
+        engine = ChatEngine(client=client)
+        try:
+            engine.start_session("close-fallback")
+
+            with patch(
+                "tools.executor.close_windows_application",
+                return_value={
+                    "success": True,
+                    "message": "ChatGPT.exe closed successfully.",
+                },
+            ) as close:
+                response = engine.send_message(
+                    "close-fallback",
+                    "Quit ChatGPT",
+                )
+        finally:
+            engine.close()
+
+        self.assertEqual(response, "Application closed.")
+        close.assert_called_once_with("ChatGPT.exe")
 
 
 if __name__ == "__main__":

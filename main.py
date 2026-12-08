@@ -1,9 +1,21 @@
+import json
 import logging
 
 from ai.chat_engine import ChatEngine
 from core.logging_config import configure_logging
 
 logger = logging.getLogger(__name__)
+
+
+def confirm_tool(tool_definition, arguments):
+    print(
+        "\nPBJ requests permission to run "
+        f"{tool_definition.name}: {tool_definition.description}"
+    )
+    print(f"Arguments: {json.dumps(arguments, ensure_ascii=False)}")
+    response = input("Allow this action? Type 'yes' to confirm: ")
+    return response.strip().casefold() == "yes"
+
 
 def main():
     configure_logging()
@@ -12,7 +24,7 @@ def main():
     print("          PBJ AI ASSISTANT")
     print("=" * 45)
 
-    engine = ChatEngine()
+    engine = ChatEngine(confirmation_callback=confirm_tool)
     try:
         if not engine.client.check_connection():
             logger.error("Ollama is unavailable")

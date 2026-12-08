@@ -16,13 +16,15 @@ logger = logging.getLogger(__name__)
 
 
 class ChatEngine:
-    def __init__(self, client=None):
+    def __init__(self, client=None, confirmation_callback=None):
         self.conversation_manager = ConversationManager(max_turns=20)
         self.system_prompt = self._load_system_prompt()
         self.client = client if client is not None else OllamaClient()
 
         self.registry = ToolRegistry()
-        self.permissions = PermissionManager()
+        self.permissions = PermissionManager(
+            confirmation_callback=confirmation_callback,
+        )
         self.executor = ToolExecutor(
             registry=self.registry,
             permission_manager=self.permissions,

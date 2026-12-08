@@ -1,3 +1,11 @@
 PyYAML
 python-dotenv
 httpx
+PyGetWindow
+pyperclip
+pyautogui
+Pillow
+psutil
+nvidia-ml-py
+send2trash
+playwright

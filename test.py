@@ -1,62 +1,85 @@
-from pathlib import Path
-import subprocess
-import time
-
-folders = {
-    "downloads": Path.home() / "Downloads",
-    "documents": Path.home() / "Documents",
-    "desktop": Path.home() / "Desktop"
-}
+import psutil
+from tools.windows import windows
+from tools.windows.processes import find_processes, close_process
 
 
-def test_folders():
+def main():
 
-    working = []
-    not_working = []
+    print("=" * 50)
+    print("          PBJ PROCESS MANAGEMENT TEST")
+    print("=" * 50)
 
-    print("\n========== PBJ FOLDER TEST ==========\n")
+    while True:
 
-    for name, folder_path in folders.items():
+        process_name = input(
+            "\nEnter process name to close (or 'exit'): "
+        ).strip()
 
-        print(f"Testing {name}...", end=" ")
+        if process_name.casefold() == "exit":
+            print("Exiting...")
+            break
 
-        try:
-            if folder_path.exists() and folder_path.is_dir():
+        if not process_name:
+            print("Please enter a process name.")
+            continue
 
-                subprocess.Popen(["explorer.exe", str(folder_path)])
+        # Find matching processes
+        results = find_processes(process_name)
 
-                working.append(name)
-                print("SUCCESS")
+        if not results:
+            print(f"\nNo running process found: {process_name}")
+            continue
 
-                time.sleep(1)
+        print("\nMatching Processes:")
+        print("-" * 50)
 
-            else:
-                not_working.append((name, "Folder does not exist"))
-                print("FAILED - Folder not found")
+        for index, process in enumerate(results, start=1):
+            print(
+                f"{index}. {process['name']} "
+                f"| PID: {process['pid']}"
+            )
 
-        except Exception as e:
-            not_working.append((name, str(e)))
-            print(f"FAILED - {e}")
+        # Select process
+        if len(results) == 1:
+            selected = results[0]
 
-    # Final Report
-    print("\n========== TEST SUMMARY ==========\n")
+        else:
+            try:
+                choice = int(input("\nSelect process number: "))
 
-    print(f"Total Folders : {len(folders)}")
-    print(f"Working       : {len(working)}")
-    print(f"Not Working   : {len(not_working)}")
+                if choice < 1 or choice > len(results):
+                    print("Invalid selection.")
+                    continue
 
-    print("\n---------- WORKING FOLDERS ----------")
+                selected = results[choice - 1]
 
-    for folder in working:
-        print(f"[OK] {folder}")
+            except ValueError:
+                print("Please enter a valid number.")
+                continue
 
-    print("\n---------- FAILED FOLDERS ----------")
+        # Confirmation
+        print(
+            f"\nSelected: {selected['name']} "
+            f"(PID: {selected['pid']})"
+        )
 
-    for folder, reason in not_working:
-        print(f"[FAILED] {folder} - {reason}")
+        confirm = input("Do you want to close it? (y/n): ")
 
-    print("\n====================================")
+        if confirm.casefold() != "y":
+            print("Operation cancelled.")
+            continue
+
+        # Close process
+        result = close_process(
+            pid=selected["pid"],
+            confirm=True,
+            force=False
+        )
+
+        print("\nResult:")
+        print("-" * 50)
+        print(result)
 
 
 if __name__ == "__main__":
-    test_folders()
+    main()

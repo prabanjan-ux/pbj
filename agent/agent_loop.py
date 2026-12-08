@@ -58,13 +58,25 @@ class AgentLoop:
             # ----------------------------------
 
             tool_choice = None
-            if (
-                state.iteration == 1
-                and self._is_application_launch_request(state.user_input)
-            ):
+            fallback_tool_name = None
+            application = None
+            if state.iteration == 1:
+                application = self._extract_application_close_name(
+                    state.user_input
+                )
+                if application:
+                    fallback_tool_name = "close_application"
+                elif self._is_application_launch_request(state.user_input):
+                    application = self._extract_application_name(
+                        state.user_input
+                    )
+                    if application:
+                        fallback_tool_name = "open_application"
+
+            if fallback_tool_name:
                 tool_choice = {
                     "type": "function",
-                    "function": {"name": "open_application"},
+                    "function": {"name": fallback_tool_name},
                 }
 
             request_started = time.perf_counter()
@@ -87,25 +99,21 @@ class AgentLoop:
             # ----------------------------------
 
             tool_calls = message.get("tool_calls") or []
-            if not tool_calls and tool_choice is not None:
-                application = self._extract_application_name(
-                    state.user_input
-                )
-                if application:
-                    tool_calls = [
-                        {
-                            "id": "pbj-application-launch",
-                            "function": {
-                                "name": "open_application",
-                                "arguments": {"application": application},
-                            },
-                        }
-                    ]
-                    message = {
-                        "role": "assistant",
-                        "content": "",
-                        "tool_calls": tool_calls,
+            if not tool_calls and fallback_tool_name and application:
+                tool_calls = [
+                    {
+                        "id": f"pbj-{fallback_tool_name}",
+                        "function": {
+                            "name": fallback_tool_name,
+                            "arguments": {"application": application},
+                        },
                     }
+                ]
+                message = {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": tool_calls,
+                }
 
             # Preserve the complete assistant message,
             # including tool calls, in conversation history.
@@ -247,6 +255,36 @@ class AgentLoop:
         application = re.sub(r"[.!?,;:]+$", "", match.group(2)).strip()
         application = re.sub(
             r"\s+(?:(?:desktop)\s+)?(?:app|application)$",
+            "",
+            application,
+            flags=re.IGNORECASE,
+        ).strip()
+        application = re.sub(
+            r"\s+please$",
+            "",
+            application,
+            flags=re.IGNORECASE,
+        ).strip()
+        return application or None
+
+    @staticmethod
+    def _extract_application_close_name(user_input):
+        normalized_input = user_input.casefold()
+        if re.search(r"\b(tab|window|website|web\s*page|webpage|url|link)\b", normalized_input):
+            return None
+
+        match = re.search(
+            r"\b(close|quit|exit|terminate|shut\s+down)\s+"
+            r"(?:the\s+)?(.+)$",
+            user_input.strip(),
+            re.IGNORECASE,
+        )
+        if not match:
+            return None
+
+        application = re.sub(r"[.!?,;:]+$", "", match.group(2)).strip()
+        application = re.sub(
+            r"\s+(?:(?:desktop)\s+)?(?:app|application|browser)$",
             "",
             application,
             flags=re.IGNORECASE,
