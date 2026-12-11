@@ -21,7 +21,6 @@ applications = {
     "cmd": ["cmd.exe"],
     "powershell": ["powershell.exe"],
 
-    # Productivity
     "word": [
         r"C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE"
     ],

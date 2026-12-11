@@ -34,8 +34,6 @@ _REQUIRED_FIELDS = {
     },
     "assistant": {
         "name": str,
-        "wake_word": str,
-        "language": str,
     },
 }
 

@@ -1,5 +1,5 @@
 
-from tools.browser.manager import browser_manager
+from .manager import browser_manager
 
 def launch_browser():
     return browser_manager.launch()

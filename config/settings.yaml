@@ -23,5 +23,3 @@ logging:
 
 assistant:
   name: PBJ
-  wake_word: "Hey PBJ"
-  language: en

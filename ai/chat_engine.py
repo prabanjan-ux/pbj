@@ -5,40 +5,25 @@ from agent import ContextManager as AgentContextManager
 from agent import PBJAgent
 from ai.conversation_manager import ConversationManager
 from ai.ollama_client import OllamaClient
-from tools import (
-    PermissionManager,
-    ToolExecutor,
-    ToolRegistry,
-    get_default_tools,
-)
+from tools import ToolManager
 
 logger = logging.getLogger(__name__)
 
 
 class ChatEngine:
-    def __init__(self, client=None, confirmation_callback=None):
+    def __init__(self, client=None):
         self.conversation_manager = ConversationManager(max_turns=20)
         self.system_prompt = self._load_system_prompt()
         self.client = client if client is not None else OllamaClient()
 
-        self.registry = ToolRegistry()
-        self.permissions = PermissionManager(
-            confirmation_callback=confirmation_callback,
-        )
-        self.executor = ToolExecutor(
-            registry=self.registry,
-            permission_manager=self.permissions,
-        )
-
-        for definition in get_default_tools():
-            self.registry.register(
-                definition,
-                self.executor.handlers[definition.name],
-            )
+        self.tool_manager = ToolManager()
+        self.registry = self.tool_manager.registry
+        self.executor = self.tool_manager.executor
 
         self._agents = {}
 
     def close(self):
+        self.tool_manager.close()
         self.client.close()
 
     def _load_system_prompt(self):
@@ -72,15 +57,15 @@ class ChatEngine:
 
         user_message = user_message.strip()
         logger.debug("Processing chat request")
+        self.conversation_manager.add_message(
+            session_id,
+            "user",
+            user_message,
+        )
         result = self._agents[session_id].chat(user_message)
 
         if result.get("success"):
             response = result["response"]
-            self.conversation_manager.add_message(
-                session_id,
-                "user",
-                user_message,
-            )
             self.conversation_manager.add_message(
                 session_id,
                 "assistant",

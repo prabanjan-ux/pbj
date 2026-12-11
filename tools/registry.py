@@ -7,80 +7,94 @@ class ToolRegistry:
 
     def __init__(self):
 
-        self._tools = {}
-        self._handlers = {}
+        self._tools: dict[str, ToolDefinition] = {}
+        self._handlers: dict[str, Callable] = {}
 
-    # ======================================
-    # REGISTER TOOL
-    # ======================================
+    # ======================================================
+    # 1. REGISTER TOOL
+    # ======================================================
 
-    def register(
-        self,
-        definition: ToolDefinition,
-        handler: Callable
-    ):
+    def register(self,definition: ToolDefinition,handler: Callable) -> None:
+
+        if not isinstance(definition, ToolDefinition):
+            raise TypeError("Expected a ToolDefinition.")
+
+        if not callable(handler):
+            raise TypeError("Handler must be callable.")
+
+        if not definition.name.strip():
+            raise ValueError("Tool name cannot be empty.")
 
         if definition.name in self._tools:
-
             raise ValueError(
                 f"Tool already registered: {definition.name}"
             )
 
         self._tools[definition.name] = definition
-
         self._handlers[definition.name] = handler
 
-    # ======================================
-    # CHECK TOOL
-    # ======================================
+    # ======================================================
+    # 2. CHECK TOOL
+    # ======================================================
 
     def exists(self, tool_name: str) -> bool:
 
         return tool_name in self._tools
 
-    # ======================================
-    # GET TOOL DEFINITION
-    # ======================================
+    # ======================================================
+    # 3. GET TOOL DEFINITION
+    # ======================================================
 
-    def get_definition(self, tool_name: str):
+    def get_definition(self,tool_name: str) -> ToolDefinition | None:
 
         return self._tools.get(tool_name)
 
-    # ======================================
-    # GET TOOL HANDLER
-    # ======================================
+    # ======================================================
+    # 4. GET TOOL HANDLER
+    # ======================================================
 
-    def get_handler(self, tool_name: str):
+    def get_handler(self,tool_name: str) -> Callable | None:
 
         return self._handlers.get(tool_name)
 
-    # ======================================
-    # GET ALL TOOLS
-    # ======================================
+    # ======================================================
+    # 5. GET ALL TOOLS
+    # ======================================================
 
-    def get_all_tools(self):
+    def get_all_tools(self) -> list[ToolDefinition]:
 
         return list(self._tools.values())
 
-    # ======================================
-    # GET OLLAMA TOOL SCHEMAS
-    # ======================================
+    # ======================================================
+    # 6. GET TOOLS BY NAME
+    # ======================================================
 
-    def get_ollama_tools(self):
+    def get_tools_by_names(self,names: list[str]) -> list[ToolDefinition]:
+
+        return [
+            self._tools[name]
+            for name in names
+            if name in self._tools
+        ]
+
+    # ======================================================
+    # 7. GET OLLAMA TOOL SCHEMAS
+    # ======================================================
+
+    def get_ollama_tools(self) -> list[dict]:
 
         return [
             tool.to_ollama_format()
             for tool in self._tools.values()
         ]
 
-    # ======================================
-    # REMOVE TOOL
-    # ======================================
+    # ======================================================
+    # 8. REMOVE TOOL
+    # ======================================================
 
-    def unregister(self, tool_name: str):
+    def unregister(self, tool_name: str) -> bool:
 
         if tool_name not in self._tools:
-
             return False
 
         del self._tools[tool_name]
@@ -88,10 +102,19 @@ class ToolRegistry:
 
         return True
 
-    # ======================================
-    # TOOL COUNT
-    # ======================================
+    # ======================================================
+    # 9. TOOL COUNT
+    # ======================================================
 
-    def count(self):
+    def count(self) -> int:
 
         return len(self._tools)
+
+    # ======================================================
+    # 10. CLEAR REGISTRY
+    # ======================================================
+
+    def clear(self) -> None:
+
+        self._tools.clear()
+        self._handlers.clear()

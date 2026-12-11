@@ -1,6 +1,5 @@
 
 import pyautogui
-import time
 
 # Safety settings
 pyautogui.FAILSAFE = True
@@ -10,40 +9,68 @@ def type_text(text):
     """Type the given text into the currently focused application."""
 
     if not isinstance(text, str) or not text:
-        return "Invalid or empty text."
+        return {
+            "success": False,
+            "message": "Invalid or empty text.",
+        }
 
     try:
         pyautogui.write(text, interval=0.03)
-        return f"Typed: {text}"
+        return {
+            "success": True,
+            "message": "Text typed successfully.",
+        }
+
 
     except Exception as e:
-        return f"Could not type text: {e}"
+        return {
+            "success": False,
+            "message": f"Could not type text: {e}",
+        }
 
 def press_key(key):
     """Press a single keyboard key."""
 
     if not isinstance(key, str) or not key.strip():
-        return "Invalid key."
+        return {
+            "success": False,
+            "message": "Invalid key.",
+        }
 
     try:
         pyautogui.press(key.lower())
-        return f"Pressed {key}."
+        return {
+            "success": True,
+            "message": f"Pressed {key}.",
+        }
 
     except Exception as e:
-        return f"Could not press key: {e}"
+        return {
+            "success": False,
+            "message": f"Could not press key: {e}",
+        }
 
 def hotkey(*keys):
     """Execute keyboard shortcuts such as Ctrl+A or Ctrl+C."""
 
     if not keys:
-        return "No shortcut keys provided."
+        return {
+            "success": False,
+            "message": "No shortcut keys provided.",
+        }
 
     try:
         normalized_keys = [key.lower() for key in keys]
         pyautogui.hotkey(*normalized_keys)
 
         shortcut = "+".join(keys)
-        return f"Executed {shortcut}."
+        return {
+            "success": True,
+            "message": f"Executed {shortcut}.",
+        }
 
     except Exception as e:
-        return f"Could not execute shortcut: {e}"
+        return {
+            "success": False,
+            "message": f"Could not execute shortcut: {e}",
+        }

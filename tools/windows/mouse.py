@@ -1,14 +1,20 @@
-
 import pyautogui
 
 # Safety settings
 pyautogui.FAILSAFE = True
 pyautogui.PAUSE = 0.1
 
+
 def move_mouse(x, y, duration=0.3):
     """Move mouse to specified screen coordinates."""
 
     try:
+        if not isinstance(x, int) or not isinstance(y, int):
+            return {"success": False, "message": "Coordinates must be integers."}
+
+        if duration < 0:
+            return {"success": False, "message": "Duration cannot be negative."}
+
         pyautogui.moveTo(x, y, duration=duration)
 
         return {
@@ -17,10 +23,8 @@ def move_mouse(x, y, duration=0.3):
         }
 
     except Exception as e:
-        return {
-            "success": False,
-            "message": f"Could not move mouse: {e}"
-        }
+        return {"success": False, "message": f"Could not move mouse: {e}"}
+
 
 def click_mouse(x=None, y=None, clicks=1, button="left"):
     """Click at specified coordinates or current position."""
@@ -29,18 +33,20 @@ def click_mouse(x=None, y=None, clicks=1, button="left"):
         if button not in ("left", "right", "middle"):
             return {"success": False, "message": "Invalid mouse button."}
 
-        if clicks < 1:
+        if not isinstance(clicks, int) or clicks < 1:
             return {"success": False, "message": "Invalid click count."}
 
-        if x is not None and y is not None:
-            pyautogui.click(x=x, y=y, clicks=clicks, button=button)
-        elif x is None and y is None:
-            pyautogui.click(clicks=clicks, button=button)
-        else:
+        if (x is None) != (y is None):
             return {
                 "success": False,
                 "message": "Both x and y coordinates are required."
             }
+
+        if x is not None:
+            if not isinstance(x, int) or not isinstance(y, int):
+                return {"success": False, "message": "Coordinates must be integers."}
+
+        pyautogui.click(x=x, y=y, clicks=clicks, button=button)
 
         return {
             "success": True,
@@ -48,39 +54,30 @@ def click_mouse(x=None, y=None, clicks=1, button="left"):
         }
 
     except Exception as e:
-        return {
-            "success": False,
-            "message": f"Could not click: {e}"
-        }
+        return {"success": False, "message": f"Could not click: {e}"}
+
 
 def double_click(x=None, y=None):
     """Perform a double-click."""
-
     return click_mouse(x, y, clicks=2, button="left")
+
 
 def right_click(x=None, y=None):
     """Perform a right-click."""
-
     return click_mouse(x, y, button="right")
+
 
 def scroll_mouse(direction, amount=3):
     """Scroll the mouse up or down."""
 
     try:
         if direction not in ("up", "down"):
-            return {
-                "success": False,
-                "message": "Direction must be up or down."
-            }
+            return {"success": False, "message": "Direction must be up or down."}
 
         if not isinstance(amount, int) or amount < 1:
-            return {
-                "success": False,
-                "message": "Scroll amount must be a positive integer."
-            }
+            return {"success": False, "message": "Scroll amount must be positive."}
 
         distance = amount if direction == "up" else -amount
-
         pyautogui.scroll(distance)
 
         return {
@@ -89,36 +86,32 @@ def scroll_mouse(direction, amount=3):
         }
 
     except Exception as e:
-        return {
-            "success": False,
-            "message": f"Could not scroll: {e}"
-        }
+        return {"success": False, "message": f"Could not scroll: {e}"}
+
 
 def drag_mouse(start_x, start_y, end_x, end_y, duration=0.5):
     """Drag the mouse from one position to another."""
 
     try:
+        coordinates = (start_x, start_y, end_x, end_y)
+
+        if not all(isinstance(value, int) for value in coordinates):
+            return {"success": False, "message": "Coordinates must be integers."}
+
+        if duration < 0:
+            return {"success": False, "message": "Duration cannot be negative."}
+
         pyautogui.moveTo(start_x, start_y)
-        pyautogui.dragTo(
-            end_x,
-            end_y,
-            duration=duration,
-            button="left"
-        )
+        pyautogui.dragTo(end_x, end_y, duration=duration, button="left")
 
         return {
             "success": True,
-            "message": (
-                f"Dragged from ({start_x}, {start_y}) "
-                f"to ({end_x}, {end_y})."
-            )
+            "message": f"Dragged from ({start_x}, {start_y}) to ({end_x}, {end_y})."
         }
 
     except Exception as e:
-        return {
-            "success": False,
-            "message": f"Could not drag mouse: {e}"
-        }
+        return {"success": False, "message": f"Could not drag mouse: {e}"}
+
 
 def get_mouse_position():
     """Get the current mouse coordinates."""
@@ -134,7 +127,4 @@ def get_mouse_position():
         }
 
     except Exception as e:
-        return {
-            "success": False,
-            "message": f"Could not get mouse position: {e}"
-        }
+        return {"success": False, "message": f"Could not get mouse position: {e}"}

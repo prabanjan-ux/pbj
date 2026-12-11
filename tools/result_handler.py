@@ -1,61 +1,62 @@
-import json
+from datetime import datetime
+from typing import Any
 
 
-class ToolResultHandler:
-
-    # ======================================
-    # FORMAT TOOL RESULT
-    # ======================================
+class ResultHandler:
 
     @staticmethod
-    def format_result(tool_name, result):
+    def process(tool_name: str, result: dict) -> dict:
+        """
+        Standardizes the result returned by a tool.
+        """
+
+        if not isinstance(result, dict):
+            return ResultHandler._error(
+                tool_name,
+                "Tool returned an invalid result."
+            )
+
+        success = result.get("success", True)
+
+        if not success:
+            return ResultHandler._error(
+                tool_name,
+                result.get("error", result.get("message", "Tool execution failed."))
+            )
 
         return {
-
-            "role": "tool",
-
-            "content": json.dumps(
-                {
-                    "tool": tool_name,
-                    "result": result
-                },
-                ensure_ascii=False
-            )
-
+            "success": True,
+            "tool": tool_name,
+            "data": result,
+            "timestamp": datetime.now().isoformat()
         }
 
-    # ======================================
-    # PROCESS MULTIPLE RESULTS
-    # ======================================
+    @staticmethod
+    def _error(tool_name: str, message: str) -> dict:
+        return {
+            "success": False,
+            "tool": tool_name,
+            "error": message,
+            "timestamp": datetime.now().isoformat()
+        }
 
     @staticmethod
-    def process_results(results):
+    def to_model_format(result: dict) -> str:
+        """
+        Converts the result into a string for Ollama.
+        """
 
-        formatted_results = []
+        import json
 
-        for tool_name, result in results:
-
-            formatted_results.append(
-                ToolResultHandler.format_result(
-                    tool_name,
-                    result
-                )
-            )
-
-        return formatted_results
-
-    # ======================================
-    # HUMAN READABLE RESULT
-    # ======================================
+        return json.dumps(result, default=str, ensure_ascii=False)
 
     @staticmethod
-    def readable_result(result):
+    def to_user_format(result: dict) -> str:
+        """
+        Creates a readable response for the user.
+        """
 
-        if result.get("success"):
+        if not result.get("success"):
+            return f"Couldn't complete the operation: {result.get('error')}"
 
-            return str(result.get("data"))
-
-        return (
-            "Tool execution failed: "
-            + str(result.get("error", "Unknown error"))
-        )
+        return str(result.get("data", "Operation completed successfully."))
