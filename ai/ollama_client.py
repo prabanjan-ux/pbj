@@ -260,7 +260,7 @@ class OllamaClient:
         result = self._chat_response(messages)
         return result["message"].get("content", "")
 
-    def chat_with_tools(self, messages, tools, model=None, tool_choice=None):
+    def chat_with_tools(self, messages, tools=None, model=None, tool_choice=None):
         return self._chat_response(
             messages,
             tools=tools,

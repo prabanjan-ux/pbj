@@ -33,6 +33,11 @@ def run_text_mode(engine):
             print("\nPBJ: Conversation cleared.")
             continue
 
+        if user_input.casefold() == "/usage":
+            print("\nPBJ model usage")
+            print(engine.get_usage())
+            continue
+
         response = engine.send_message(session_id, user_input)
 
         print("\nPBJ:", response)
@@ -56,19 +61,20 @@ def main():
 
     try:
 
-        # Check Ollama connection
         if not engine.client.check_connection():
-            logger.error("Ollama is unavailable")
-            print("Error: Ollama is not running.")
+            logger.error("No model provider is available")
+            print(
+                "Error: no configured model provider is available. "
+                "Configure a cloud key or start Ollama."
+            )
             return
 
-        # Check configured model
         if not engine.client.model_available():
-            logger.error("Configured Ollama model is unavailable")
-            print("Error: Configured model is unavailable.")
+            logger.error("No configured model is available")
+            print("Error: no configured model provider is available.")
             return
 
-        logger.info("Ollama connection and model are ready")
+        logger.info("A model provider is configured and available")
 
         print("\nPBJ is ready!")
 

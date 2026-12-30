@@ -1,6 +1,7 @@
 import logging
 
 from ai.ollama_client import OllamaClient
+from ai.model_provider import ProvidersUnavailable
 
 from tools.cancellation import CancellationToken
 
@@ -86,6 +87,17 @@ class PBJAgent:
                 "response": "Task stopped by user.",
                 "iterations": state.iteration,
                 "executed_tools": state.executed_tools,
+                "state": state,
+            }
+
+        except ProvidersUnavailable as error:
+
+            state.add_error(str(error))
+            state.set_status("failed")
+            return {
+                "success": False,
+                "provider_unavailable": True,
+                "error": str(error),
                 "state": state,
             }
 

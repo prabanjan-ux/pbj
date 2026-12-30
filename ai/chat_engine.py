@@ -4,7 +4,7 @@ from pathlib import Path
 from agent import ContextManager as AgentContextManager
 from agent import PBJAgent
 from ai.conversation_manager import ConversationManager
-from ai.ollama_client import OllamaClient
+from ai.provider_router import ProviderRouter
 from tools import ToolManager
 
 logger = logging.getLogger(__name__)
@@ -14,7 +14,7 @@ class ChatEngine:
     def __init__(self, client=None):
         self.conversation_manager = ConversationManager(max_turns=20)
         self.system_prompt = self._load_system_prompt()
-        self.client = client if client is not None else OllamaClient()
+        self.client = client if client is not None else ProviderRouter()
 
         self.tool_manager = ToolManager(
             confirmation_callback=self._confirm_tool_execution,
@@ -90,6 +90,9 @@ class ChatEngine:
             )
             return response
 
+        if result.get("provider_unavailable"):
+            return result["error"]
+
         logger.error("Chat request failed")
         return "I'm having trouble processing your request."
 
@@ -104,3 +107,6 @@ class ChatEngine:
 
     def get_history(self, session_id):
         return self.conversation_manager.get_history(session_id)
+
+    def get_usage(self) -> str:
+        return self.client.usage_report()

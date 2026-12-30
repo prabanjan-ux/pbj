@@ -1,6 +1,7 @@
 PyYAML
 python-dotenv
 httpx
+tzdata
 PyGetWindow
 pyperclip
 pyautogui
