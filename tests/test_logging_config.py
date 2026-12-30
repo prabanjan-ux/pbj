@@ -1,4 +1,6 @@
 import logging
+import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -89,6 +91,17 @@ class LoggingConfigurationTests(unittest.TestCase):
         )
 
         self.assertEqual(repeated_count, handler_count)
+
+    @unittest.skipIf(os.name == "nt", "POSIX file mode bits are not portable on Windows")
+    def test_log_file_is_owner_read_write_only(self):
+        configure_logging(self._settings(), force=True)
+        logging.getLogger("pbj.test").info("private event")
+
+        path = Path(self.temp_dir.name) / "pbj.log"
+        self.assertEqual(
+            stat.S_IMODE(path.stat().st_mode),
+            stat.S_IRUSR | stat.S_IWUSR,
+        )
 
 
 if __name__ == "__main__":

@@ -1,0 +1,1659 @@
+diff --git a/agent/agent.py b/agent/agent.py
+index 5b59ac5..13fb257 100644
+--- a/agent/agent.py
++++ b/agent/agent.py
+@@ -2,6 +2,8 @@ import logging
+ 
+ from ai.ollama_client import OllamaClient
+ 
++from tools.cancellation import CancellationToken
++
+ from .agent_loop import AgentLoop
+ from .context_manager import ContextManager
+ from .state import AgentState
+@@ -35,6 +37,7 @@ class PBJAgent:
+         self.context_manager = (
+             context_manager or ContextManager()
+         )
++        self._cancellation_token = None
+ 
+         self.agent_loop = AgentLoop(
+             client=self.client,
+@@ -62,10 +65,29 @@ class PBJAgent:
+             user_input=user_input,
+             max_iterations=self.max_iterations
+         )
++        cancellation_token = CancellationToken()
++        self._cancellation_token = cancellation_token
+ 
+         try:
+ 
+-            return self.agent_loop.run(state)
++            with self.executor.action_session():
++                return self.agent_loop.run(
++                    state,
++                    cancellation_token=cancellation_token,
++                )
++
++        except KeyboardInterrupt:
++
++            cancellation_token.cancel()
++            state.set_status("cancelled")
++            return {
++                "success": False,
++                "cancelled": True,
++                "response": "Task stopped by user.",
++                "iterations": state.iteration,
++                "executed_tools": state.executed_tools,
++                "state": state,
++            }
+ 
+         except Exception as error:
+ 
+@@ -82,6 +104,16 @@ class PBJAgent:
+                 "state": state
+             }
+ 
++        finally:
++
++            self._cancellation_token = None
++
++    def stop(self):
++        if self._cancellation_token is None:
++            return False
++        self._cancellation_token.cancel()
++        return True
++
+     # ======================================
+     # CLEAR CONVERSATION
+     # ======================================
+diff --git a/agent/agent_loop.py b/agent/agent_loop.py
+index 848111d..ca4981b 100644
+--- a/agent/agent_loop.py
++++ b/agent/agent_loop.py
+@@ -35,7 +35,7 @@ class AgentLoop:
+     # MAIN AGENT LOOP
+     # ======================================
+ 
+-    def run(self, state: AgentState):
++    def run(self, state: AgentState, cancellation_token=None):
+ 
+         state.set_status("running")
+ 
+@@ -45,7 +45,20 @@ class AgentLoop:
+             state.user_input
+         )
+ 
++        def cancellation_result():
++            state.set_status("cancelled")
++            return {
++                "success": False,
++                "cancelled": True,
++                "response": "Task stopped by user.",
++                "iterations": state.iteration,
++                "executed_tools": state.executed_tools,
++                "state": state,
++            }
++
+         while state.can_continue():
++            if cancellation_token and cancellation_token.cancelled:
++                return cancellation_result()
+ 
+             state.increment_iteration()
+             logger.debug(
+@@ -166,6 +179,8 @@ class AgentLoop:
+                 }
+ 
+             request_started = time.perf_counter()
++            if cancellation_token and cancellation_token.cancelled:
++                return cancellation_result()
+             response = self.client.chat_with_tools(
+                 messages=self.context_manager.get_messages(),
+                 tools=self.registry.get_ollama_tools(),
+@@ -179,6 +194,8 @@ class AgentLoop:
+             )
+ 
+             message = response["message"]
++            if cancellation_token and cancellation_token.cancelled:
++                return cancellation_result()
+ 
+             # ----------------------------------
+             # STEP 2: CHECK FOR TOOL CALLS
+@@ -340,6 +357,8 @@ class AgentLoop:
+             # ----------------------------------
+ 
+             for tool_call in tool_calls:
++                if cancellation_token and cancellation_token.cancelled:
++                    return cancellation_result()
+ 
+                 function = tool_call.get("function", {})
+ 
+@@ -356,6 +375,7 @@ class AgentLoop:
+                     tool_name,
+                     arguments,
+                     user_confirmed=user_confirmed,
++                    cancellation_token=cancellation_token,
+                 )
+                 safe_tool_name = (
+                     tool_name if self.registry.exists(tool_name) else "unknown"
+diff --git a/ai/chat_engine.py b/ai/chat_engine.py
+index 55deab5..1e7a648 100644
+--- a/ai/chat_engine.py
++++ b/ai/chat_engine.py
+@@ -16,7 +16,9 @@ class ChatEngine:
+         self.system_prompt = self._load_system_prompt()
+         self.client = client if client is not None else OllamaClient()
+ 
+-        self.tool_manager = ToolManager()
++        self.tool_manager = ToolManager(
++            confirmation_callback=self._confirm_tool_execution,
++        )
+         self.registry = self.tool_manager.registry
+         self.executor = self.tool_manager.executor
+ 
+@@ -26,6 +28,24 @@ class ChatEngine:
+         self.tool_manager.close()
+         self.client.close()
+ 
++    @staticmethod
++    def _confirm_tool_execution(definition, arguments):
++        safe_details = {
++            key: arguments[key]
++            for key in ("path", "source", "destination", "new_name", "pid", "force")
++            if key in arguments
++        }
++        details = f" Details: {safe_details}." if safe_details else ""
++        print(
++            f"\nPBJ requests confirmation for {definition.name}: "
++            f"{definition.description}{details}"
++        )
++        try:
++            answer = input("Allow this action? [y/N]: ")
++        except EOFError:
++            return False
++        return answer.strip().casefold() in {"y", "yes"}
++
+     def _load_system_prompt(self):
+         prompt_path = Path(__file__).parent / "prompts" / "system_prompt.txt"
+         with prompt_path.open("r", encoding="utf-8") as file:
+@@ -64,6 +84,9 @@ class ChatEngine:
+         )
+         result = self._agents[session_id].chat(user_message)
+ 
++        if result.get("cancelled"):
++            return result.get("response", "Task stopped by user.")
++
+         if result.get("success"):
+             response = result["response"]
+             self.conversation_manager.add_message(
+@@ -81,5 +104,9 @@ class ChatEngine:
+         if session_id in self._agents:
+             self._agents[session_id].clear_conversation()
+ 
++    def stop_session(self, session_id):
++        agent = self._agents.get(session_id)
++        return agent.stop() if agent else False
++
+     def get_history(self, session_id):
+         return self.conversation_manager.get_history(session_id)
+diff --git a/ai/ollama_client.py b/ai/ollama_client.py
+index 766e725..9110f10 100644
+--- a/ai/ollama_client.py
++++ b/ai/ollama_client.py
+@@ -1,3 +1,4 @@
++import json
+ import logging
+ import time
+ 
+@@ -12,6 +13,11 @@ from config import (
+ 
+ logger = logging.getLogger(__name__)
+ 
++MAX_RETRIES = 2
++RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
++RETRY_BACKOFF_SECONDS = 0.5
++MAX_RETRY_AFTER_SECONDS = 5.0
++
+ 
+ class OllamaClient:
+     def __init__(self):
+@@ -57,11 +63,141 @@ class OllamaClient:
+             for model in models
+         )
+ 
++    @staticmethod
++    def _retry_delay(error, retry_number):
++        response = getattr(error, "response", None)
++        retry_after = response.headers.get("retry-after") if response else None
++        if retry_after is not None:
++            try:
++                delay = float(retry_after)
++                if 0 <= delay < float("inf"):
++                    return min(delay, MAX_RETRY_AFTER_SECONDS)
++            except ValueError:
++                pass
++        return min(
++            RETRY_BACKOFF_SECONDS * (2 ** (retry_number - 1)),
++            MAX_RETRY_AFTER_SECONDS,
++        )
++
++    @staticmethod
++    def _is_retryable(error):
++        if isinstance(error, httpx.TransportError):
++            return True
++        return (
++            isinstance(error, httpx.HTTPStatusError)
++            and error.response.status_code in RETRYABLE_STATUS_CODES
++        )
++
++    @staticmethod
++    def _append_tool_calls(tool_calls, accumulated):
++        for position, tool_call in enumerate(tool_calls):
++            if not isinstance(tool_call, dict):
++                raise ValueError("Ollama returned an invalid tool call.")
++            index = tool_call.get("index", position)
++            if type(index) is not int or index < 0:
++                raise ValueError("Ollama returned an invalid tool call index.")
++            call = accumulated.setdefault(
++                index,
++                {
++                    "id": None,
++                    "type": "function",
++                    "function": {"name": None, "arguments": {}},
++                    "_arguments_text": "",
++                },
++            )
++            call_id = tool_call.get("id")
++            if call_id:
++                call["id"] = call_id
++            if tool_call.get("type"):
++                call["type"] = tool_call["type"]
++
++            function = tool_call.get("function")
++            if not isinstance(function, dict):
++                raise ValueError("Ollama returned an invalid tool function.")
++            if function.get("name"):
++                call["function"]["name"] = function["name"]
++            arguments = function.get("arguments")
++            if isinstance(arguments, dict):
++                call["function"]["arguments"].update(arguments)
++            elif isinstance(arguments, str):
++                call["_arguments_text"] += arguments
++            elif arguments is not None:
++                raise ValueError("Ollama returned invalid tool arguments.")
++
++    @classmethod
++    def _read_chat_stream(cls, response):
++        accumulated_message = {"role": "assistant", "content": ""}
++        accumulated_tool_calls = {}
++        result = {}
++        received_chunk = False
++        completed = False
++
++        for line in response.iter_lines():
++            if not line:
++                continue
++            try:
++                chunk = json.loads(line)
++            except (TypeError, ValueError) as error:
++                raise ValueError("Ollama returned invalid streaming JSON.") from error
++            if not isinstance(chunk, dict):
++                raise ValueError("Ollama returned an invalid streaming response.")
++
++            received_chunk = True
++            result.update({key: value for key, value in chunk.items() if key != "message"})
++            message = chunk.get("message", {})
++            if not isinstance(message, dict):
++                raise ValueError("Ollama returned an invalid chat response shape.")
++            if isinstance(message.get("role"), str):
++                accumulated_message["role"] = message["role"]
++            content = message.get("content", "")
++            if not isinstance(content, str):
++                raise ValueError("Ollama returned invalid message content.")
++            accumulated_message["content"] += content
++
++            tool_calls = message.get("tool_calls") or []
++            if not isinstance(tool_calls, list):
++                raise ValueError("Ollama returned invalid tool calls.")
++            cls._append_tool_calls(tool_calls, accumulated_tool_calls)
++
++            if chunk.get("done") is True:
++                completed = True
++
++        if not received_chunk or not completed:
++            raise ValueError("Ollama returned an incomplete chat stream.")
++
++        if accumulated_tool_calls:
++            calls = []
++            for index in sorted(accumulated_tool_calls):
++                call = accumulated_tool_calls[index]
++                arguments_text = call.pop("_arguments_text")
++                if arguments_text:
++                    try:
++                        arguments = json.loads(arguments_text)
++                    except ValueError as error:
++                        raise ValueError(
++                            "Ollama returned invalid tool arguments."
++                        ) from error
++                    if not isinstance(arguments, dict):
++                        raise ValueError(
++                            "Ollama returned invalid tool arguments."
++                        )
++                    call["function"]["arguments"].update(arguments)
++                if (
++                    not isinstance(call["function"]["name"], str)
++                    or not call["function"]["name"]
++                ):
++                    raise ValueError("Ollama returned a tool call without a name.")
++                calls.append(call)
++            accumulated_message["tool_calls"] = calls
++
++        result["message"] = accumulated_message
++        return result
++
+     def _chat_response(self, messages, tools=None, model=None, tool_choice=None):
+         payload = {
+             "model": model or self.model,
+             "messages": messages,
+-            "stream": False,
++            "stream": True,
+             "options": {
+                 "temperature": OLLAMA_TEMPERATURE,
+                 "num_ctx": 4096,
+@@ -76,36 +212,42 @@ class OllamaClient:
+             payload["tool_choice"] = tool_choice
+ 
+         request_started = time.perf_counter()
+-        try:
+-            response = self._http.post(
+-                "/api/chat",
+-                json=payload,
+-                timeout=self.timeout,
+-            )
+-            response.raise_for_status()
+-        except httpx.HTTPError as error:
+-            logger.error(
+-                "Ollama chat request failed: model=%s error_type=%s duration_ms=%.1f",
+-                payload["model"],
+-                type(error).__name__,
+-                (time.perf_counter() - request_started) * 1000,
+-            )
+-            raise
+-
+-        try:
+-            result = response.json()
+-        except ValueError as error:
+-            logger.error(
+-                "Ollama returned invalid JSON: error_type=%s",
+-                type(error).__name__,
+-            )
+-            raise
+-
+-        if not isinstance(result, dict) or not isinstance(
+-            result.get("message"), dict
+-        ):
+-            logger.error("Ollama returned an invalid chat response shape")
+-            raise ValueError("Ollama returned an invalid chat response.")
++        for attempt in range(MAX_RETRIES + 1):
++            try:
++                with self._http.stream(
++                    "POST",
++                    "/api/chat",
++                    json=payload,
++                    timeout=self.timeout,
++                ) as response:
++                    response.raise_for_status()
++                    result = self._read_chat_stream(response)
++                break
++            except httpx.HTTPError as error:
++                if attempt < MAX_RETRIES and self._is_retryable(error):
++                    delay = self._retry_delay(error, attempt + 1)
++                    logger.warning(
++                        "Retrying Ollama chat: model=%s attempt=%d error_type=%s delay_seconds=%.1f",
++                        payload["model"],
++                        attempt + 1,
++                        type(error).__name__,
++                        delay,
++                    )
++                    time.sleep(delay)
++                    continue
++                logger.error(
++                    "Ollama chat request failed: model=%s error_type=%s duration_ms=%.1f",
++                    payload["model"],
++                    type(error).__name__,
++                    (time.perf_counter() - request_started) * 1000,
++                )
++                raise
++            except ValueError as error:
++                logger.error(
++                    "Ollama returned an invalid chat stream: error_type=%s",
++                    type(error).__name__,
++                )
++                raise
+ 
+         logger.debug(
+             "Ollama chat completed: model=%s duration_ms=%.1f",
+diff --git a/core/logging_config.py b/core/logging_config.py
+index dba38bb..f67b084 100644
+--- a/core/logging_config.py
++++ b/core/logging_config.py
+@@ -1,8 +1,17 @@
+ import logging
++import os
+ from logging.handlers import RotatingFileHandler
+ from pathlib import Path
+ 
+ 
++class _PrivateRotatingFileHandler(RotatingFileHandler):
++    def _open(self):
++        stream = super()._open()
++        if os.name != "nt":
++            os.chmod(self.baseFilename, 0o600)
++        return stream
++
++
+ def configure_logging(settings=None, *, force=False):
+     if settings is None:
+         from config import settings as app_settings
+@@ -53,7 +62,7 @@ def configure_logging(settings=None, *, force=False):
+         datefmt="%Y-%m-%d %H:%M:%S",
+     )
+ 
+-    file_handler = RotatingFileHandler(
++    file_handler = _PrivateRotatingFileHandler(
+         log_path,
+         maxBytes=max_bytes,
+         backupCount=backup_count,
+diff --git a/tests/test_logging_config.py b/tests/test_logging_config.py
+index df31194..fe25483 100644
+--- a/tests/test_logging_config.py
++++ b/tests/test_logging_config.py
+@@ -1,4 +1,6 @@
+ import logging
++import os
++import stat
+ import tempfile
+ import unittest
+ from pathlib import Path
+@@ -90,6 +92,17 @@ class LoggingConfigurationTests(unittest.TestCase):
+ 
+         self.assertEqual(repeated_count, handler_count)
+ 
++    @unittest.skipIf(os.name == "nt", "POSIX file mode bits are not portable on Windows")
++    def test_log_file_is_owner_read_write_only(self):
++        configure_logging(self._settings(), force=True)
++        logging.getLogger("pbj.test").info("private event")
++
++        path = Path(self.temp_dir.name) / "pbj.log"
++        self.assertEqual(
++            stat.S_IMODE(path.stat().st_mode),
++            stat.S_IRUSR | stat.S_IWUSR,
++        )
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/tests/test_ollama_client.py b/tests/test_ollama_client.py
+index 840e44e..3b2f2c2 100644
+--- a/tests/test_ollama_client.py
++++ b/tests/test_ollama_client.py
+@@ -1,4 +1,8 @@
++import json
++import logging
+ import unittest
++from contextlib import nullcontext
++from io import StringIO
+ from unittest.mock import patch
+ 
+ import httpx
+@@ -7,6 +11,19 @@ from ai.ollama_client import OllamaClient
+ from config import OLLAMA_TEMPERATURE
+ 
+ 
++def _stream_response(chunks, status_code=200, headers=None):
++    body = b"".join(
++        json.dumps(chunk).encode("utf-8") + b"\n"
++        for chunk in chunks
++    )
++    return httpx.Response(
++        status_code,
++        content=body,
++        headers=headers,
++        request=httpx.Request("POST", "http://localhost/api/chat"),
++    )
++
++
+ class OllamaClientModelAvailabilityTests(unittest.TestCase):
+     def setUp(self):
+         self.client = OllamaClient()
+@@ -30,20 +47,25 @@ class OllamaClientModelAvailabilityTests(unittest.TestCase):
+ 
+     def test_chat_preserves_messages_and_uses_configured_options(self):
+         messages = [{"role": "user", "content": "Hello"}]
+-        response = httpx.Response(
+-            200,
+-            json={"message": {"content": "Hi"}},
+-            request=httpx.Request("POST", "http://localhost/api/chat"),
++        response = _stream_response(
++            [
++                {"message": {"role": "assistant", "content": "H"}},
++                {
++                    "message": {"content": "i"},
++                    "done": True,
++                },
++            ]
+         )
+ 
+         with patch.object(
+             self.client._http,
+-            "post",
+-            return_value=response,
+-        ) as post:
++            "stream",
++            return_value=nullcontext(response),
++        ) as stream:
+             self.assertEqual(self.client.chat(messages), "Hi")
+ 
+-        payload = post.call_args.kwargs["json"]
++        payload = stream.call_args.kwargs["json"]
++        self.assertTrue(payload["stream"])
+         self.assertEqual(payload["messages"], messages)
+         self.assertEqual(payload["options"]["temperature"], OLLAMA_TEMPERATURE)
+         self.assertEqual(payload["options"]["num_ctx"], 4096)
+@@ -61,31 +83,31 @@ class OllamaClientModelAvailabilityTests(unittest.TestCase):
+                 },
+             }
+         ]
+-        tool_response = {
+-            "message": {
+-                "role": "assistant",
+-                "content": "",
+-                "tool_calls": [
+-                    {
+-                        "function": {
+-                            "name": "open_application",
+-                            "arguments": {"application": "notepad"},
+-                        }
+-                    }
+-                ],
+-            }
+-        }
+-        response = httpx.Response(
+-            200,
+-            json=tool_response,
+-            request=httpx.Request("POST", "http://localhost/api/chat"),
++        tool_response = _stream_response(
++            [
++                {
++                    "message": {
++                        "tool_calls": [
++                            {
++                                "index": 0,
++                                "id": "call_1",
++                                "function": {
++                                    "name": "open_application",
++                                    "arguments": '{"application":"notepad"}',
++                                },
++                            }
++                        ]
++                    },
++                    "done": True,
++                }
++            ]
+         )
+ 
+         with patch.object(
+             self.client._http,
+-            "post",
+-            return_value=response,
+-        ) as post:
++            "stream",
++            return_value=nullcontext(tool_response),
++        ) as stream:
+             result = self.client.chat_with_tools(
+                 messages,
+                 tools,
+@@ -96,7 +118,7 @@ class OllamaClientModelAvailabilityTests(unittest.TestCase):
+                 },
+             )
+ 
+-        payload = post.call_args.kwargs["json"]
++        payload = stream.call_args.kwargs["json"]
+         self.assertEqual(payload["model"], "test-model")
+         self.assertEqual(payload["messages"], messages)
+         self.assertEqual(payload["tools"], tools)
+@@ -107,4 +129,114 @@ class OllamaClientModelAvailabilityTests(unittest.TestCase):
+                 "function": {"name": "open_application"},
+             },
+         )
+-        self.assertEqual(result, tool_response)
++        self.assertEqual(
++            result["message"]["tool_calls"],
++            [
++                {
++                    "id": "call_1",
++                    "type": "function",
++                    "function": {
++                        "name": "open_application",
++                        "arguments": {"application": "notepad"},
++                    },
++                }
++            ],
++        )
++
++    def test_streamed_tool_call_fragments_are_assembled(self):
++        response = _stream_response(
++            [
++                {
++                    "message": {
++                        "tool_calls": [
++                            {
++                                "index": 0,
++                                "function": {
++                                    "name": "open_application",
++                                    "arguments": '{"application":',
++                                },
++                            }
++                        ]
++                    }
++                },
++                {
++                    "message": {
++                        "tool_calls": [
++                            {
++                                "index": 0,
++                                "function": {
++                                    "arguments": '"notepad"}',
++                                },
++                            }
++                        ]
++                    },
++                    "done": True,
++                },
++            ]
++        )
++        with patch.object(
++            self.client._http, "stream", return_value=nullcontext(response)
++        ):
++            result = self.client.chat_with_tools([], [])
++
++        self.assertEqual(
++            result["message"]["tool_calls"][0]["function"]["arguments"],
++            {"application": "notepad"},
++        )
++
++    def test_transient_http_error_is_retried_with_retry_after(self):
++        failed = httpx.Response(
++            503,
++            headers={"Retry-After": "0"},
++            request=httpx.Request("POST", "http://localhost/api/chat"),
++        )
++        succeeded = _stream_response(
++            [{"message": {"content": "ready"}, "done": True}]
++        )
++        responses = iter([failed, succeeded])
++        with (
++            patch.object(
++                self.client._http,
++                "stream",
++                side_effect=lambda *args, **kwargs: nullcontext(next(responses)),
++            ) as stream,
++            patch("ai.ollama_client.time.sleep") as sleep,
++        ):
++            result = self.client.chat([])
++
++        self.assertEqual(result, "ready")
++        self.assertEqual(stream.call_count, 2)
++        sleep.assert_called_once_with(0.0)
++
++    def test_non_retryable_http_error_is_not_retried_or_logged_with_prompt(self):
++        secret_prompt = "private prompt content"
++        response = httpx.Response(
++            400,
++            request=httpx.Request("POST", "http://localhost/api/chat"),
++        )
++        logger = logging.getLogger("ai.ollama_client")
++        output = StringIO()
++        handler = logging.StreamHandler(output)
++        logger.addHandler(handler)
++        self.addCleanup(logger.removeHandler, handler)
++        try:
++            with patch.object(
++                self.client._http,
++                "stream",
++                return_value=nullcontext(response),
++            ) as stream:
++                with self.assertRaises(httpx.HTTPStatusError):
++                    self.client.chat([{"role": "user", "content": secret_prompt}])
++        finally:
++            handler.flush()
++
++        self.assertEqual(stream.call_count, 1)
++        self.assertNotIn(secret_prompt, output.getvalue())
++
++    def test_incomplete_stream_is_rejected(self):
++        response = _stream_response([{"message": {"content": "partial"}}])
++        with patch.object(
++            self.client._http, "stream", return_value=nullcontext(response)
++        ):
++            with self.assertRaisesRegex(ValueError, "incomplete"):
++                self.client.chat([])
+diff --git a/tools/__init__.py b/tools/__init__.py
+index 3c7218a..d504930 100644
+--- a/tools/__init__.py
++++ b/tools/__init__.py
+@@ -1,9 +1,10 @@
++from importlib import import_module
++
+ from .registry import ToolRegistry
+ from .definitions import ToolDefinition, get_default_tools
+ from .executor import ToolExecutor
+ from .permission import PermissionManager
+ from .result_handler import ResultHandler
+-from .tool_manager import ToolManager
+ 
+ __all__ = [
+     "ToolRegistry",
+@@ -13,4 +14,13 @@ __all__ = [
+     "PermissionManager",
+     "ResultHandler",
+     "ToolManager",
+-]
+\ No newline at end of file
++]
++
++
++def __getattr__(name):
++    if name != "ToolManager":
++        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
++
++    module = import_module(".tool_manager", __name__)
++    globals()[name] = module.ToolManager
++    return module.ToolManager
+\ No newline at end of file
+diff --git a/tools/executor.py b/tools/executor.py
+index 96a9f6e..06d78e8 100644
+--- a/tools/executor.py
++++ b/tools/executor.py
+@@ -1,16 +1,84 @@
+ from concurrent.futures import ThreadPoolExecutor, TimeoutError
++from contextlib import contextmanager
++import threading
+ from typing import Any
+ 
+ from .registry import ToolRegistry
+ from .permission import PermissionManager
++from .acting_lock import ActingLock, ActingLockError
++from .cancellation import ActionCancelled, cancellation_scope
++
++
++class _ActionSession:
++    def __init__(self, acting_lock):
++        self._acting_lock = acting_lock
++        self._lease = None
++        self._references = 1
++        self._closed = False
++        self._lock = threading.Lock()
++
++    def acquire(self):
++        with self._lock:
++            if self._lease is None:
++                self._lease = self._acting_lock.acquire()
++
++    def retain(self):
++        with self._lock:
++            if self._lease is None or self._references == 0:
++                raise RuntimeError("Cannot retain an inactive action session.")
++            self._references += 1
++
++    def release_reference(self):
++        lease = None
++        with self._lock:
++            if self._references == 0:
++                return
++            self._references -= 1
++            if self._references == 0:
++                lease = self._lease
++                self._lease = None
++        if lease is not None:
++            lease.release()
++
++    def close(self):
++        with self._lock:
++            if self._closed:
++                return
++            self._closed = True
++        self.release_reference()
+ 
+ 
+ class ToolExecutor:
+ 
+-    def __init__(self, registry: ToolRegistry):
++    def __init__(
++        self,
++        registry: ToolRegistry,
++        permission_manager: PermissionManager | None = None,
++        confirmation_callback=None,
++        acting_lock=None,
++    ):
+ 
+         self.registry = registry
+-        self.permission_manager = PermissionManager()
++        self.permission_manager = permission_manager or PermissionManager()
++        self.confirmation_callback = confirmation_callback
++        self.acting_lock = acting_lock or ActingLock()
++        self._action_context = threading.local()
++
++    @contextmanager
++    def action_session(self):
++        """Hold the acting lock from the first action through the agent run."""
++        existing = getattr(self._action_context, "session", None)
++        if existing is not None:
++            yield existing
++            return
++
++        session = _ActionSession(self.acting_lock)
++        self._action_context.session = session
++        try:
++            yield session
++        finally:
++            session.close()
++            self._action_context.session = None
+ 
+     # ======================================================
+     # 1. EXECUTE TOOL
+@@ -21,7 +89,8 @@ class ToolExecutor:
+         tool_name: str,
+         arguments: dict,
+         user_confirmed: bool = False,
+-        restricted_approved: bool = False
++        restricted_approved: bool = False,
++        cancellation_token=None,
+     ) -> dict:
+ 
+         # --------------------------------------------------
+@@ -35,6 +104,9 @@ class ToolExecutor:
+                 "Unknown tool."
+             )
+ 
++        if cancellation_token and cancellation_token.cancelled:
++            return self._error(tool_name, "Action stopped by user.")
++
+         definition = self.registry.get_definition(tool_name)
+         handler = self.registry.get_handler(tool_name)
+ 
+@@ -58,12 +130,39 @@ class ToolExecutor:
+         # CHECK PERMISSIONS
+         # --------------------------------------------------
+ 
++        force_confirmation = self.permission_manager.always_requires_confirmation(
++            tool_name,
++            arguments,
++        )
++        if force_confirmation:
++            if not self._confirm_execution(definition, arguments):
++                return self._confirmation_required(tool_name)
++            user_confirmed = True
++
++        effective_permission = definition.permission
++        if (
++            tool_name == "organize_directory"
++            and arguments.get("preview_only") is True
++        ):
++            effective_permission = "automatic"
++
+         permission_result = self.permission_manager.check_permission(
+-            permission=definition.permission,
++            permission=effective_permission,
+             user_confirmed=user_confirmed,
+-            restricted_approved=restricted_approved
++            restricted_approved=restricted_approved,
+         )
+ 
++        if not permission_result.allowed:
++            if permission_result.requires_confirmation and self._confirm_execution(
++                definition,
++                arguments,
++            ):
++                permission_result = self.permission_manager.check_permission(
++                    permission=effective_permission,
++                    user_confirmed=True,
++                    restricted_approved=restricted_approved,
++                )
++
+         if not permission_result.allowed:
+ 
+             return {
+@@ -75,16 +174,50 @@ class ToolExecutor:
+                 "message": permission_result.message
+             }
+ 
++        session = None
++        own_session = False
++        if not self.permission_manager.is_read_only(tool_name):
++            session = getattr(self._action_context, "session", None)
++            if session is None:
++                session = _ActionSession(self.acting_lock)
++                own_session = True
++            try:
++                session.acquire()
++            except ActingLockError as error:
++                if own_session:
++                    session.close()
++                return self._error(tool_name, str(error))
++
+         # --------------------------------------------------
+         # EXECUTE HANDLER
+         # --------------------------------------------------
+ 
+-        return self._run_handler(
+-            tool_name=tool_name,
+-            handler=handler,
+-            arguments=arguments,
+-            timeout=definition.timeout
+-        )
++        try:
++            return self._run_handler(
++                tool_name=tool_name,
++                handler=handler,
++                arguments=arguments,
++                timeout=definition.timeout,
++                cancellation_token=cancellation_token,
++                action_session=session,
++            )
++        finally:
++            if own_session:
++                session.close()
++
++    def _confirm_execution(self, definition, arguments):
++        if self.confirmation_callback is None:
++            return False
++        return bool(self.confirmation_callback(definition, arguments))
++
++    @staticmethod
++    def _confirmation_required(tool_name):
++        return {
++            "success": False,
++            "tool": tool_name,
++            "requires_confirmation": True,
++            "message": "Explicit user confirmation is required.",
++        }
+ 
+     # ======================================================
+     # 2. ARGUMENT VALIDATION
+@@ -191,11 +324,41 @@ class ToolExecutor:
+     # 4. HANDLER EXECUTION
+     # ======================================================
+ 
+-    def _run_handler(self,tool_name: str,handler,arguments: dict,timeout: int) -> dict:
++    def _run_handler(
++        self,
++        tool_name: str,
++        handler,
++        arguments: dict,
++        timeout: int,
++        cancellation_token=None,
++        action_session=None,
++    ) -> dict:
+ 
+         executor = ThreadPoolExecutor(max_workers=1)
+ 
+-        future = executor.submit(handler,**arguments)
++        if action_session is not None:
++            action_session.retain()
++
++        def invoke():
++            try:
++                with cancellation_scope(cancellation_token):
++                    if cancellation_token:
++                        cancellation_token.raise_if_cancelled()
++                    result = handler(**arguments)
++                    if cancellation_token:
++                        cancellation_token.raise_if_cancelled()
++                    return result
++            finally:
++                if action_session is not None:
++                    action_session.release_reference()
++
++        try:
++            future = executor.submit(invoke)
++        except Exception:
++            if action_session is not None:
++                action_session.release_reference()
++            executor.shutdown(wait=False, cancel_futures=True)
++            raise
+ 
+         try:
+ 
+@@ -221,6 +384,8 @@ class ToolExecutor:
+ 
+         except TimeoutError:
+ 
++            if cancellation_token:
++                cancellation_token.cancel()
+             future.cancel()
+             executor.shutdown(
+                 wait=False,
+@@ -232,6 +397,19 @@ class ToolExecutor:
+                 f"Execution timed out after {timeout} seconds."
+             )
+ 
++        except KeyboardInterrupt:
++
++            if cancellation_token:
++                cancellation_token.cancel()
++            future.cancel()
++            executor.shutdown(wait=False, cancel_futures=True)
++            raise
++
++        except ActionCancelled as error:
++
++            executor.shutdown(wait=False)
++            return self._error(tool_name, str(error))
++
+         except Exception as e:
+ 
+             executor.shutdown(wait=False)
+diff --git a/tools/permission.py b/tools/permission.py
+index 1c714d4..a1c7420 100644
+--- a/tools/permission.py
++++ b/tools/permission.py
+@@ -1,6 +1,50 @@
+ from enum import Enum
+ from dataclasses import dataclass
+ 
++READ_ONLY_TOOLS = frozenset({
++    "get_cpu_usage",
++    "get_memory_info",
++    "get_storage_info",
++    "get_battery_info",
++    "get_network_info",
++    "get_gpu_info",
++    "get_system_info",
++    "get_full_system_report",
++    "is_application_running",
++    "discover_applications",
++    "find_processes",
++    "list_processes",
++    "search_process",
++    "get_process_details",
++    "read_clipboard",
++    "get_mouse_position",
++    "get_all_windows",
++    "get_active_window",
++    "list_directory",
++    "get_current_directory",
++    "get_file_info",
++    "get_folder_size",
++    "search_files",
++    "locate_item",
++    "find_empty_folders",
++    "find_large_files",
++    "find_old_files",
++    "find_duplicates",
++    "browser_status",
++})
++
++ALWAYS_CONFIRM_TOOLS = frozenset({
++    "close_application",
++    "close_application_by_title",
++    "close_browser",
++    "clear_clipboard",
++    "delete_item",
++    "rename_item",
++    "move_item",
++    "copy_item",
++    "organize_directory",
++})
++
+ 
+ # ==========================================================
+ # PERMISSION LEVELS
+@@ -35,6 +79,19 @@ class PermissionManager:
+ 
+         self._restricted_tools = set()
+ 
++    @staticmethod
++    def is_read_only(tool_name: str) -> bool:
++        return tool_name in READ_ONLY_TOOLS
++
++    @staticmethod
++    def always_requires_confirmation(tool_name: str, arguments: dict) -> bool:
++        if tool_name in ALWAYS_CONFIRM_TOOLS:
++            return not (
++                tool_name == "organize_directory"
++                and arguments.get("preview_only") is True
++            )
++        return tool_name == "create_file" and arguments.get("overwrite") is True
++
+     # ======================================================
+     # CHECK PERMISSION
+     # ======================================================
+diff --git a/tools/tool_manager.py b/tools/tool_manager.py
+index 2f3a17a..375d02e 100644
+--- a/tools/tool_manager.py
++++ b/tools/tool_manager.py
+@@ -21,10 +21,19 @@ logger = logging.getLogger(__name__)
+ 
+ class ToolManager:
+ 
+-    def __init__(self, allowed_applications: dict | None = None):
++    def __init__(
++        self,
++        allowed_applications: dict | None = None,
++        confirmation_callback=None,
++        acting_lock=None,
++    ):
+ 
+         self.registry = ToolRegistry()
+-        self.executor = ToolExecutor(self.registry)
++        self.executor = ToolExecutor(
++            self.registry,
++            confirmation_callback=confirmation_callback,
++            acting_lock=acting_lock,
++        )
+ 
+         # Approved applications that PBJ is allowed to launch.
+         self.allowed_applications = (
+diff --git a/tools/windows/keyboard.py b/tools/windows/keyboard.py
+index 1d22692..5dbdf58 100644
+--- a/tools/windows/keyboard.py
++++ b/tools/windows/keyboard.py
+@@ -1,6 +1,8 @@
+ 
+ import pyautogui
+ 
++from tools.cancellation import action_cancelled
++
+ # Safety settings
+ pyautogui.FAILSAFE = True
+ pyautogui.PAUSE = 0.1
+@@ -15,7 +17,15 @@ def type_text(text):
+         }
+ 
+     try:
+-        pyautogui.write(text, interval=0.03)
++        for offset in range(0, len(text), 8):
++            if action_cancelled():
++                return {
++                    "success": False,
++                    "message": "Action stopped by user.",
++                }
++            pyautogui.write(text[offset:offset + 8], interval=0.03)
++        if action_cancelled():
++            return {"success": False, "message": "Action stopped by user."}
+         return {
+             "success": True,
+             "message": "Text typed successfully.",
+@@ -38,6 +48,8 @@ def press_key(key):
+         }
+ 
+     try:
++        if action_cancelled():
++            return {"success": False, "message": "Action stopped by user."}
+         pyautogui.press(key.lower())
+         return {
+             "success": True,
+@@ -60,6 +72,8 @@ def hotkey(*keys):
+         }
+ 
+     try:
++        if action_cancelled():
++            return {"success": False, "message": "Action stopped by user."}
+         normalized_keys = [key.lower() for key in keys]
+         pyautogui.hotkey(*normalized_keys)
+ 
+diff --git a/tools/windows/mouse.py b/tools/windows/mouse.py
+index 09d3200..08bdfe0 100644
+--- a/tools/windows/mouse.py
++++ b/tools/windows/mouse.py
+@@ -1,10 +1,44 @@
++import math
+ import pyautogui
+ 
++from tools.cancellation import action_cancelled, wait_or_cancel
++
+ # Safety settings
+ pyautogui.FAILSAFE = True
+ pyautogui.PAUSE = 0.1
+ 
+ 
++def _move_to(x, y, duration):
++    if action_cancelled():
++        return False
++    if duration == 0:
++        pyautogui.moveTo(x, y)
++        return not action_cancelled()
++
++    start_x, start_y = pyautogui.position()
++    steps = max(1, math.ceil(duration / 0.05))
++    original_pause = pyautogui.PAUSE
++    pyautogui.PAUSE = 0
++    try:
++        for step in range(1, steps + 1):
++            if action_cancelled():
++                return False
++            fraction = step / steps
++            pyautogui.moveTo(
++                round(start_x + (x - start_x) * fraction),
++                round(start_y + (y - start_y) * fraction),
++            )
++            if wait_or_cancel(duration / steps):
++                return False
++    finally:
++        pyautogui.PAUSE = original_pause
++    return True
++
++
++def _cancelled_result():
++    return {"success": False, "message": "Action stopped by user."}
++
++
+ def move_mouse(x, y, duration=0.3):
+     """Move mouse to specified screen coordinates."""
+ 
+@@ -12,10 +46,11 @@ def move_mouse(x, y, duration=0.3):
+         if not isinstance(x, int) or not isinstance(y, int):
+             return {"success": False, "message": "Coordinates must be integers."}
+ 
+-        if duration < 0:
+-            return {"success": False, "message": "Duration cannot be negative."}
++        if not math.isfinite(duration) or duration < 0:
++            return {"success": False, "message": "Duration must be a finite non-negative number."}
+ 
+-        pyautogui.moveTo(x, y, duration=duration)
++        if not _move_to(x, y, duration):
++            return _cancelled_result()
+ 
+         return {
+             "success": True,
+@@ -30,6 +65,8 @@ def click_mouse(x=None, y=None, clicks=1, button="left"):
+     """Click at specified coordinates or current position."""
+ 
+     try:
++        if action_cancelled():
++            return _cancelled_result()
+         if button not in ("left", "right", "middle"):
+             return {"success": False, "message": "Invalid mouse button."}
+ 
+@@ -71,6 +108,8 @@ def scroll_mouse(direction, amount=3):
+     """Scroll the mouse up or down."""
+ 
+     try:
++        if action_cancelled():
++            return _cancelled_result()
+         if direction not in ("up", "down"):
+             return {"success": False, "message": "Direction must be up or down."}
+ 
+@@ -98,11 +137,37 @@ def drag_mouse(start_x, start_y, end_x, end_y, duration=0.5):
+         if not all(isinstance(value, int) for value in coordinates):
+             return {"success": False, "message": "Coordinates must be integers."}
+ 
+-        if duration < 0:
+-            return {"success": False, "message": "Duration cannot be negative."}
++        if not math.isfinite(duration) or duration < 0:
++            return {"success": False, "message": "Duration must be a finite non-negative number."}
++        if action_cancelled():
++            return _cancelled_result()
+ 
+         pyautogui.moveTo(start_x, start_y)
+-        pyautogui.dragTo(end_x, end_y, duration=duration, button="left")
++        original_pause = pyautogui.PAUSE
++        pyautogui.PAUSE = 0
++        pressed = False
++        try:
++            pyautogui.mouseDown(button="left")
++            pressed = True
++            steps = max(1, math.ceil(duration / 0.05))
++            for step in range(1, steps + 1):
++                if action_cancelled():
++                    return _cancelled_result()
++                fraction = step / steps
++                pyautogui.moveTo(
++                    round(start_x + (end_x - start_x) * fraction),
++                    round(start_y + (end_y - start_y) * fraction),
++                )
++                if duration and wait_or_cancel(duration / steps):
++                    return _cancelled_result()
++            if action_cancelled():
++                return _cancelled_result()
++        finally:
++            try:
++                if pressed:
++                    pyautogui.mouseUp(button="left")
++            finally:
++                pyautogui.PAUSE = original_pause
+ 
+         return {
+             "success": True,
+diff --git a/tools/acting_lock.py b/tools/acting_lock.py
+new file mode 100644
+index 0000000..419794a
+--- /dev/null
++++ b/tools/acting_lock.py
+@@ -0,0 +1,77 @@
++import errno
++import os
++from pathlib import Path
++
++try:
++    import fcntl
++except ImportError:
++    fcntl = None
++
++try:
++    import msvcrt
++except ImportError:
++    msvcrt = None
++
++
++class ActingLockError(RuntimeError):
++    pass
++
++
++class ActingLockLease:
++    def __init__(self, descriptor):
++        self._descriptor = descriptor
++        self._released = False
++
++    def release(self):
++        if self._released:
++            return
++        self._released = True
++        try:
++            if fcntl is not None:
++                fcntl.flock(self._descriptor, fcntl.LOCK_UN)
++            elif msvcrt is not None:
++                os.lseek(self._descriptor, 0, os.SEEK_SET)
++                msvcrt.locking(self._descriptor, msvcrt.LK_UNLCK, 1)
++        finally:
++            os.close(self._descriptor)
++
++
++class ActingLock:
++    """A non-blocking per-user lock shared by PBJ processes."""
++
++    def __init__(self, path=None):
++        self.path = Path(path) if path else Path.home() / ".pbj" / "acting.lock"
++
++    def acquire(self):
++        try:
++            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
++            descriptor = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
++        except OSError as error:
++            raise ActingLockError(
++                f"PBJ cannot create its acting lock: {error.strerror or type(error).__name__}."
++            ) from error
++
++        try:
++            if fcntl is not None:
++                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
++            elif msvcrt is not None:
++                if os.fstat(descriptor).st_size == 0:
++                    os.write(descriptor, b"\0")
++                os.lseek(descriptor, 0, os.SEEK_SET)
++                msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
++            else:
++                raise ActingLockError("PBJ cannot safely lock actions on this platform.")
++        except OSError as error:
++            os.close(descriptor)
++            if error.errno in {errno.EACCES, errno.EAGAIN, errno.EDEADLK}:
++                raise ActingLockError(
++                    "Another PBJ agent is already acting on this computer."
++                ) from error
++            raise ActingLockError(
++                f"PBJ could not acquire its acting lock: {error.strerror or type(error).__name__}."
++            ) from error
++        except Exception:
++            os.close(descriptor)
++            raise
++
++        return ActingLockLease(descriptor)
+diff --git a/tools/cancellation.py b/tools/cancellation.py
+new file mode 100644
+index 0000000..76f51e2
+--- /dev/null
++++ b/tools/cancellation.py
+@@ -0,0 +1,52 @@
++from contextlib import contextmanager
++from contextvars import ContextVar
++from threading import Event
++import time
++
++
++class ActionCancelled(RuntimeError):
++    pass
++
++
++class CancellationToken:
++    def __init__(self):
++        self._event = Event()
++
++    @property
++    def cancelled(self):
++        return self._event.is_set()
++
++    def cancel(self):
++        self._event.set()
++
++    def wait(self, timeout=None):
++        return self._event.wait(timeout)
++
++    def raise_if_cancelled(self):
++        if self.cancelled:
++            raise ActionCancelled("Action stopped by user.")
++
++
++_active_token = ContextVar("pbj_cancellation_token", default=None)
++
++
++@contextmanager
++def cancellation_scope(token):
++    current = _active_token.set(token)
++    try:
++        yield
++    finally:
++        _active_token.reset(current)
++
++
++def action_cancelled():
++    token = _active_token.get()
++    return token is not None and token.cancelled
++
++
++def wait_or_cancel(timeout):
++    token = _active_token.get()
++    if token is not None:
++        return token.wait(timeout)
++    time.sleep(timeout)
++    return False
+diff --git a/tests/test_safety_controls.py b/tests/test_safety_controls.py
+new file mode 100644
+index 0000000..b636ca8
+--- /dev/null
++++ b/tests/test_safety_controls.py
+@@ -0,0 +1,184 @@
++import tempfile
++import unittest
++from pathlib import Path
++from unittest.mock import patch
++
++from tools.acting_lock import ActingLock, ActingLockError
++from tools.cancellation import CancellationToken
++from tools.definitions import ToolDefinition
++from tools.executor import ToolExecutor
++from tools.registry import ToolRegistry
++
++
++def definition(name, permission="automatic", properties=None, required=()):
++    return ToolDefinition(
++        name=name,
++        description=f"Test {name}",
++        permission=permission,
++        parameters={
++            "type": "object",
++            "properties": properties or {},
++            "required": list(required),
++            "additionalProperties": False,
++        },
++    )
++
++
++class SafetyControlsTests(unittest.TestCase):
++    def setUp(self):
++        self.registry = ToolRegistry()
++
++    def test_destructive_tool_requires_callback_even_when_preconfirmed(self):
++        calls = []
++        self.registry.register(
++            definition("delete_item", properties={"path": {"type": "string"}}, required=("path",)),
++            lambda path: calls.append(path) or {"success": True},
++        )
++        executor = ToolExecutor(
++            self.registry,
++            confirmation_callback=lambda _definition, _arguments: False,
++        )
++
++        result = executor.execute(
++            "delete_item",
++            {"path": "/tmp/item"},
++            user_confirmed=True,
++        )
++
++        self.assertTrue(result["requires_confirmation"])
++        self.assertEqual(calls, [])
++
++    def test_positive_confirmation_allows_destructive_tool(self):
++        with tempfile.TemporaryDirectory() as directory:
++            self.registry.register(
++                definition("delete_item", properties={"path": {"type": "string"}}, required=("path",)),
++                lambda path: {"success": True, "path": path},
++            )
++            executor = ToolExecutor(
++                self.registry,
++                confirmation_callback=lambda _definition, _arguments: True,
++                acting_lock=ActingLock(Path(directory) / "acting.lock"),
++            )
++
++            result = executor.execute("delete_item", {"path": "/tmp/item"})
++
++            self.assertTrue(result["success"])
++
++    def test_restricted_tool_stays_denied_without_restricted_approval(self):
++        calls = []
++        self.registry.register(
++            definition("terminate_process", permission="restricted", properties={"pid": {"type": "integer"}}, required=("pid",)),
++            lambda pid: calls.append(pid) or {"success": True},
++        )
++        executor = ToolExecutor(
++            self.registry,
++            confirmation_callback=lambda _definition, _arguments: True,
++        )
++
++        result = executor.execute(
++            "terminate_process",
++            {"pid": 123},
++            user_confirmed=True,
++        )
++
++        self.assertFalse(result["success"])
++        self.assertEqual(calls, [])
++
++    def test_organize_preview_does_not_prompt(self):
++        with tempfile.TemporaryDirectory() as directory:
++            calls = []
++            self.registry.register(
++                definition(
++                    "organize_directory",
++                    permission="confirmation",
++                    properties={
++                        "path": {"type": "string"},
++                        "preview_only": {"type": "boolean"},
++                    },
++                    required=("path", "preview_only"),
++                ),
++                lambda **arguments: calls.append(arguments) or {"success": True},
++            )
++            executor = ToolExecutor(
++                self.registry,
++                confirmation_callback=lambda _definition, _arguments: self.fail(
++                    "Preview should not ask for confirmation."
++                ),
++                acting_lock=ActingLock(Path(directory) / "acting.lock"),
++            )
++
++            result = executor.execute(
++                "organize_directory",
++                {"path": "/tmp", "preview_only": True},
++            )
++
++            self.assertTrue(result["success"])
++            self.assertEqual(len(calls), 1)
++
++    def test_cancelled_token_prevents_handler_execution(self):
++        calls = []
++        self.registry.register(
++            definition("read_tool"),
++            lambda: calls.append(True),
++        )
++        token = CancellationToken()
++        token.cancel()
++        executor = ToolExecutor(self.registry)
++
++        result = executor.execute("read_tool", {}, cancellation_token=token)
++
++        self.assertFalse(result["success"])
++        self.assertEqual(calls, [])
++
++    def test_acting_lock_rejects_another_holder_until_released(self):
++        with tempfile.TemporaryDirectory() as directory:
++            lock_path = Path(directory) / "acting.lock"
++            first = ActingLock(lock_path)
++            second = ActingLock(lock_path)
++            lease = first.acquire()
++            try:
++                with self.assertRaises(ActingLockError):
++                    second.acquire()
++            finally:
++                lease.release()
++
++            second_lease = second.acquire()
++            second_lease.release()
++
++    def test_typing_stops_between_chunks_when_cancelled(self):
++        from tools.windows import keyboard
++
++        with patch.object(
++            keyboard,
++            "action_cancelled",
++            side_effect=(False, True),
++        ), patch.object(keyboard.pyautogui, "write") as write:
++            result = keyboard.type_text("0123456789")
++
++        self.assertFalse(result["success"])
++        write.assert_called_once_with("01234567", interval=0.03)
++
++    def test_cancelled_drag_releases_held_mouse_button(self):
++        from tools.windows import mouse
++
++        with patch.object(
++            mouse,
++            "action_cancelled",
++            side_effect=(False, False, True),
++        ), patch.object(mouse.pyautogui, "moveTo"), patch.object(
++            mouse.pyautogui,
++            "mouseDown",
++        ) as mouse_down, patch.object(mouse.pyautogui, "mouseUp") as mouse_up, patch.object(
++            mouse,
++            "wait_or_cancel",
++            return_value=False,
++        ):
++            result = mouse.drag_mouse(0, 0, 10, 10, duration=0.1)
++
++        self.assertFalse(result["success"])
++        mouse_down.assert_called_once_with(button="left")
++        mouse_up.assert_called_once_with(button="left")
++
++
++if __name__ == "__main__":
++    unittest.main()

@@ -1,7 +1,6 @@
 import psutil
 import platform
 import socket
-import time
 from datetime import datetime, timedelta
 
 # ==========================================================

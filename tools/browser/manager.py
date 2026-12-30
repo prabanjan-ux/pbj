@@ -96,8 +96,7 @@ class BrowserManager:
                 return False
 
             try:
-                return not self._context.pages[0].is_closed() \
-                    if self._context.pages else True
+                return any(not page.is_closed() for page in self._context.pages)
 
             except PlaywrightError:
                 return False

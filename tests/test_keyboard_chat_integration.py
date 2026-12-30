@@ -48,7 +48,7 @@ class KeyboardChatIntegrationTests(unittest.TestCase):
             with patch(
                 f"tools.windows.keyboard.{handler_name}",
                 return_value=result,
-            ) as handler:
+            ) as handler, patch("builtins.input", return_value="yes"):
                 engine = ChatEngine(client=client)
                 response = engine.send_message("keyboard", prompt)
         finally:

@@ -47,7 +47,7 @@ class BrowserChatIntegrationTests(unittest.TestCase):
             with patch(
                 f"tools.browser.foundation.{handler_name}",
                 return_value=result,
-            ) as handler:
+            ) as handler, patch("builtins.input", return_value="yes"):
                 engine = ChatEngine(client=client)
                 response = engine.send_message("browser", prompt)
         finally:

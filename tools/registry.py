@@ -9,6 +9,7 @@ class ToolRegistry:
 
         self._tools: dict[str, ToolDefinition] = {}
         self._handlers: dict[str, Callable] = {}
+        self._ollama_tools_cache: list[dict] | None = None
 
     # ======================================================
     # 1. REGISTER TOOL
@@ -32,6 +33,7 @@ class ToolRegistry:
 
         self._tools[definition.name] = definition
         self._handlers[definition.name] = handler
+        self._ollama_tools_cache = None
 
     # ======================================================
     # 2. CHECK TOOL
@@ -82,11 +84,12 @@ class ToolRegistry:
     # ======================================================
 
     def get_ollama_tools(self) -> list[dict]:
-
-        return [
-            tool.to_ollama_format()
-            for tool in self._tools.values()
-        ]
+        if self._ollama_tools_cache is None:
+            self._ollama_tools_cache = [
+                tool.to_ollama_format()
+                for tool in self._tools.values()
+            ]
+        return list(self._ollama_tools_cache)
 
     # ======================================================
     # 8. REMOVE TOOL
@@ -99,6 +102,7 @@ class ToolRegistry:
 
         del self._tools[tool_name]
         del self._handlers[tool_name]
+        self._ollama_tools_cache = None
 
         return True
 
@@ -118,3 +122,4 @@ class ToolRegistry:
 
         self._tools.clear()
         self._handlers.clear()
+        self._ollama_tools_cache = None

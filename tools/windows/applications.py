@@ -1,12 +1,11 @@
 import ctypes
 import os
 import subprocess
-import psutil
 
 from ctypes import wintypes
 from pathlib import Path
 
-from .processes import find_processes
+from . import processes as process_manager
 
 
 # ==========================================================
@@ -128,6 +127,8 @@ def normalize_application_name(application: str) -> str:
         raise ValueError("Application name must be a string.")
 
     application = application.casefold().strip()
+    if application.endswith(".exe"):
+        application = application[:-4].strip()
 
     return APPLICATION_ALIASES.get(
         application,
@@ -224,7 +225,7 @@ def close_application(process_name: str) -> dict:
             "message": "Process name cannot be empty."
         }
 
-    matched_processes = find_processes(
+    matched_processes = process_manager.find_processes(
         process_name,
         exact_match=True
     )
@@ -245,7 +246,10 @@ def close_application(process_name: str) -> dict:
     if not closed_windows:
         return {
             "success": False,
-            "message": f"No visible windows found for {process_name}."
+            "message": (
+                f"No visible windows found for {process_name}; "
+                "no process was terminated."
+            )
         }
 
     return {
@@ -295,7 +299,7 @@ def close_application_by_title(
     if len(matches) > 1:
         return {
             "success": False,
-            "message": "Multiple windows matched. Specify a more exact title."
+            "message": "More than one window matched. Specify a more exact title."
         }
 
     window = matches[0]
@@ -468,7 +472,7 @@ def is_application_running(
         }
 
     running = bool(
-        find_processes(
+        process_manager.find_processes(
             process_name,
             exact_match=True
         )

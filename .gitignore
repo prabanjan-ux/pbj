@@ -13,6 +13,12 @@ venv/
 # Database
 *.db
 *.sqlite3
+data/
+data/browser_profile/
+data/screenshots/
+tools/windows/data/screenshots/
+models/
+voice/
 
 # Logs
 logs/*.log

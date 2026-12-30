@@ -2,6 +2,8 @@ import logging
 
 from ai.ollama_client import OllamaClient
 
+from tools.cancellation import CancellationToken
+
 from .agent_loop import AgentLoop
 from .context_manager import ContextManager
 from .state import AgentState
@@ -35,6 +37,7 @@ class PBJAgent:
         self.context_manager = (
             context_manager or ContextManager()
         )
+        self._cancellation_token = None
 
         self.agent_loop = AgentLoop(
             client=self.client,
@@ -62,10 +65,29 @@ class PBJAgent:
             user_input=user_input,
             max_iterations=self.max_iterations
         )
+        cancellation_token = CancellationToken()
+        self._cancellation_token = cancellation_token
 
         try:
 
-            return self.agent_loop.run(state)
+            with self.executor.action_session():
+                return self.agent_loop.run(
+                    state,
+                    cancellation_token=cancellation_token,
+                )
+
+        except KeyboardInterrupt:
+
+            cancellation_token.cancel()
+            state.set_status("cancelled")
+            return {
+                "success": False,
+                "cancelled": True,
+                "response": "Task stopped by user.",
+                "iterations": state.iteration,
+                "executed_tools": state.executed_tools,
+                "state": state,
+            }
 
         except Exception as error:
 
@@ -81,6 +103,16 @@ class PBJAgent:
                 "error": str(error),
                 "state": state
             }
+
+        finally:
+
+            self._cancellation_token = None
+
+    def stop(self):
+        if self._cancellation_token is None:
+            return False
+        self._cancellation_token.cancel()
+        return True
 
     # ======================================
     # CLEAR CONVERSATION

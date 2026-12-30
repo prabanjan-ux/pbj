@@ -1,6 +1,15 @@
 import logging
+import os
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+
+
+class _PrivateRotatingFileHandler(RotatingFileHandler):
+    def _open(self):
+        stream = super()._open()
+        if os.name != "nt":
+            os.chmod(self.baseFilename, 0o600)
+        return stream
 
 
 def configure_logging(settings=None, *, force=False):
@@ -53,7 +62,7 @@ def configure_logging(settings=None, *, force=False):
         datefmt="%Y-%m-%d %H:%M:%S",
     )
 
-    file_handler = RotatingFileHandler(
+    file_handler = _PrivateRotatingFileHandler(
         log_path,
         maxBytes=max_bytes,
         backupCount=backup_count,

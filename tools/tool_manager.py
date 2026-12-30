@@ -1,7 +1,7 @@
 import logging
 from typing import Callable
 
-from .definitions import ToolDefinition, get_default_tools
+from .definitions import get_default_tools
 from .registry import ToolRegistry
 from .executor import ToolExecutor
 
@@ -21,10 +21,19 @@ logger = logging.getLogger(__name__)
 
 class ToolManager:
 
-    def __init__(self, allowed_applications: dict | None = None):
+    def __init__(
+        self,
+        allowed_applications: dict | None = None,
+        confirmation_callback=None,
+        acting_lock=None,
+    ):
 
         self.registry = ToolRegistry()
-        self.executor = ToolExecutor(self.registry)
+        self.executor = ToolExecutor(
+            self.registry,
+            confirmation_callback=confirmation_callback,
+            acting_lock=acting_lock,
+        )
 
         # Approved applications that PBJ is allowed to launch.
         self.allowed_applications = (
@@ -296,7 +305,7 @@ class ToolManager:
     def close(self):
 
         try:
-
+            self.executor.close()
             self.registry.clear()
 
             logger.info("ToolManager closed successfully")

@@ -1,8 +1,42 @@
+import math
 import pyautogui
+
+from tools.cancellation import action_cancelled, wait_or_cancel
 
 # Safety settings
 pyautogui.FAILSAFE = True
 pyautogui.PAUSE = 0.1
+
+
+def _move_to(x, y, duration):
+    if action_cancelled():
+        return False
+    if duration == 0:
+        pyautogui.moveTo(x, y)
+        return not action_cancelled()
+
+    start_x, start_y = pyautogui.position()
+    steps = max(1, math.ceil(duration / 0.05))
+    original_pause = pyautogui.PAUSE
+    pyautogui.PAUSE = 0
+    try:
+        for step in range(1, steps + 1):
+            if action_cancelled():
+                return False
+            fraction = step / steps
+            pyautogui.moveTo(
+                round(start_x + (x - start_x) * fraction),
+                round(start_y + (y - start_y) * fraction),
+            )
+            if wait_or_cancel(duration / steps):
+                return False
+    finally:
+        pyautogui.PAUSE = original_pause
+    return True
+
+
+def _cancelled_result():
+    return {"success": False, "message": "Action stopped by user."}
 
 
 def move_mouse(x, y, duration=0.3):
@@ -12,10 +46,11 @@ def move_mouse(x, y, duration=0.3):
         if not isinstance(x, int) or not isinstance(y, int):
             return {"success": False, "message": "Coordinates must be integers."}
 
-        if duration < 0:
-            return {"success": False, "message": "Duration cannot be negative."}
+        if not math.isfinite(duration) or duration < 0:
+            return {"success": False, "message": "Duration must be a finite non-negative number."}
 
-        pyautogui.moveTo(x, y, duration=duration)
+        if not _move_to(x, y, duration):
+            return _cancelled_result()
 
         return {
             "success": True,
@@ -30,6 +65,8 @@ def click_mouse(x=None, y=None, clicks=1, button="left"):
     """Click at specified coordinates or current position."""
 
     try:
+        if action_cancelled():
+            return _cancelled_result()
         if button not in ("left", "right", "middle"):
             return {"success": False, "message": "Invalid mouse button."}
 
@@ -71,6 +108,8 @@ def scroll_mouse(direction, amount=3):
     """Scroll the mouse up or down."""
 
     try:
+        if action_cancelled():
+            return _cancelled_result()
         if direction not in ("up", "down"):
             return {"success": False, "message": "Direction must be up or down."}
 
@@ -98,11 +137,37 @@ def drag_mouse(start_x, start_y, end_x, end_y, duration=0.5):
         if not all(isinstance(value, int) for value in coordinates):
             return {"success": False, "message": "Coordinates must be integers."}
 
-        if duration < 0:
-            return {"success": False, "message": "Duration cannot be negative."}
+        if not math.isfinite(duration) or duration < 0:
+            return {"success": False, "message": "Duration must be a finite non-negative number."}
+        if action_cancelled():
+            return _cancelled_result()
 
         pyautogui.moveTo(start_x, start_y)
-        pyautogui.dragTo(end_x, end_y, duration=duration, button="left")
+        original_pause = pyautogui.PAUSE
+        pyautogui.PAUSE = 0
+        pressed = False
+        try:
+            pyautogui.mouseDown(button="left")
+            pressed = True
+            steps = max(1, math.ceil(duration / 0.05))
+            for step in range(1, steps + 1):
+                if action_cancelled():
+                    return _cancelled_result()
+                fraction = step / steps
+                pyautogui.moveTo(
+                    round(start_x + (end_x - start_x) * fraction),
+                    round(start_y + (end_y - start_y) * fraction),
+                )
+                if duration and wait_or_cancel(duration / steps):
+                    return _cancelled_result()
+            if action_cancelled():
+                return _cancelled_result()
+        finally:
+            try:
+                if pressed:
+                    pyautogui.mouseUp(button="left")
+            finally:
+                pyautogui.PAUSE = original_pause
 
         return {
             "success": True,

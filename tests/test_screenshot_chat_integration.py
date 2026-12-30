@@ -60,7 +60,7 @@ class ScreenshotChatIntegrationTests(unittest.TestCase):
             with patch(
                 "tools.windows.screenshots.take_screenshot",
                 return_value=screenshot_result,
-            ) as take_screenshot:
+            ) as take_screenshot, patch("builtins.input", return_value="yes"):
                 engine = ChatEngine(client=client)
                 response = engine.send_message(
                     "screenshots",

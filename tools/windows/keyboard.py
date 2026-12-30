@@ -1,6 +1,8 @@
 
 import pyautogui
 
+from tools.cancellation import action_cancelled
+
 # Safety settings
 pyautogui.FAILSAFE = True
 pyautogui.PAUSE = 0.1
@@ -15,7 +17,15 @@ def type_text(text):
         }
 
     try:
-        pyautogui.write(text, interval=0.03)
+        for offset in range(0, len(text), 8):
+            if action_cancelled():
+                return {
+                    "success": False,
+                    "message": "Action stopped by user.",
+                }
+            pyautogui.write(text[offset:offset + 8], interval=0.03)
+        if action_cancelled():
+            return {"success": False, "message": "Action stopped by user."}
         return {
             "success": True,
             "message": "Text typed successfully.",
@@ -38,6 +48,8 @@ def press_key(key):
         }
 
     try:
+        if action_cancelled():
+            return {"success": False, "message": "Action stopped by user."}
         pyautogui.press(key.lower())
         return {
             "success": True,
@@ -60,6 +72,8 @@ def hotkey(*keys):
         }
 
     try:
+        if action_cancelled():
+            return {"success": False, "message": "Action stopped by user."}
         normalized_keys = [key.lower() for key in keys]
         pyautogui.hotkey(*normalized_keys)
 

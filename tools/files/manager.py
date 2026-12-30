@@ -20,7 +20,7 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Optional
 
 try:
     from send2trash import send2trash
@@ -170,13 +170,21 @@ def search_files(
         matches = []
         scanned = 0
 
-        candidates: Iterable[Path]
-        if recursive:
-            candidates = root.rglob("*")
-        else:
-            candidates = root.iterdir()
+        def candidate_items():
+            if recursive:
+                for current, dirs, files in os.walk(root):
+                    current_path = Path(current)
+                    depth = len(current_path.parts) - len(root.parts)
+                    if depth >= max_depth:
+                        dirs[:] = []
+                    for directory_name in dirs:
+                        yield current_path / directory_name
+                    for filename in files:
+                        yield current_path / filename
+            else:
+                yield from root.iterdir()
 
-        for item in candidates:
+        for item in candidate_items():
             try:
                 relative_depth = len(item.relative_to(root).parts)
                 if relative_depth > max_depth + (0 if item.is_file() else 0):
@@ -480,7 +488,7 @@ def find_empty_folders(path: str, max_depth: int = DEFAULT_MAX_DEPTH) -> dict:
 def find_large_files(path: str, min_size_mb: float = 500, max_results: int = 50) -> dict:
     if min_size_mb < 0:
         return _result(False, "min_size_mb cannot be negative.")
-    result = search_files(directory=path, recursive=True, max_results=DEFAULT_MAX_RESULTS)
+    result = search_files(directory=path, recursive=True, max_results=100000)
     if not result["success"]:
         return result
     threshold = int(min_size_mb * 1024 * 1024)
@@ -495,7 +503,7 @@ def find_old_files(path: str, days: int = 180, max_results: int = 100) -> dict:
     if days < 0:
         return _result(False, "days cannot be negative.")
     cutoff = time.time() - days * 86400
-    result = search_files(directory=path, recursive=True, max_results=DEFAULT_MAX_RESULTS,
+    result = search_files(directory=path, recursive=True, max_results=100000,
                           modified_before=cutoff)
     if not result["success"]:
         return result

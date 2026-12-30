@@ -35,7 +35,7 @@ class AgentLoop:
     # MAIN AGENT LOOP
     # ======================================
 
-    def run(self, state: AgentState):
+    def run(self, state: AgentState, cancellation_token=None):
 
         state.set_status("running")
 
@@ -45,7 +45,20 @@ class AgentLoop:
             state.user_input
         )
 
+        def cancellation_result():
+            state.set_status("cancelled")
+            return {
+                "success": False,
+                "cancelled": True,
+                "response": "Task stopped by user.",
+                "iterations": state.iteration,
+                "executed_tools": state.executed_tools,
+                "state": state,
+            }
+
         while state.can_continue():
+            if cancellation_token and cancellation_token.cancelled:
+                return cancellation_result()
 
             state.increment_iteration()
             logger.debug(
@@ -57,108 +70,30 @@ class AgentLoop:
             # STEP 1: SEND REQUEST TO OLLAMA
             # ----------------------------------
 
-            tool_choice = None
-            fallback_tool_name = None
-            fallback_tool_arguments = None
-            user_confirmed = False
-            keyboard_tool = None
-            mouse_tool = None
-            screenshot_tool = None
-            window_tool = None
-            files_tool = None
-            browser_tool = None
+            fallback_tool = None
+            forced_tool = None
             if state.iteration == 1:
-                screenshot_tool = self._extract_screenshot_tool(
-                    state.user_input
+                fallback_tool, forced_tool = (
+                    self._extract_primary_tool_request(state.user_input)
                 )
-                if screenshot_tool:
-                    fallback_tool_name, fallback_tool_arguments = screenshot_tool
-                    user_confirmed = True
-                else:
-                    mouse_tool = self._extract_mouse_tool(state.user_input)
-                    if mouse_tool:
-                        fallback_tool_name, fallback_tool_arguments = mouse_tool
-                        user_confirmed = fallback_tool_name in {
-                            "click_mouse",
-                            "right_click",
-                            "drag_mouse",
-                        }
-                    else:
-                        keyboard_tool = self._extract_keyboard_tool(
-                            state.user_input
-                        )
-                        if keyboard_tool:
-                            fallback_tool_name, fallback_tool_arguments = keyboard_tool
-                            user_confirmed = fallback_tool_name == "type_text"
-                        else:
-                            clipboard_tool = self._extract_clipboard_tool(
-                                state.user_input
-                            )
-                            if clipboard_tool:
-                                fallback_tool_name, fallback_tool_arguments = clipboard_tool
-                                user_confirmed = fallback_tool_name == "clear_clipboard"
-                            else:
-                                application_name = self._extract_application_close_name(
-                                    state.user_input
-                                )
-                                if application_name:
-                                    fallback_tool_name = "close_application_by_title"
-                                    fallback_tool_arguments = {
-                                        "application_name": application_name,
-                                    }
-                                    user_confirmed = True
-                                else:
-                                    monitoring_tool = self._extract_monitoring_tool_name(
-                                        state.user_input
-                                    )
-                                    if monitoring_tool:
-                                        fallback_tool_name = monitoring_tool
-                                        fallback_tool_arguments = {}
-                                    elif self._is_application_launch_request(state.user_input):
-                                        application_name = self._extract_application_name(
-                                            state.user_input
-                                        )
-                                        if application_name:
-                                            fallback_tool_name = "launch_application"
-                                            fallback_tool_arguments = {
-                                                "app_name": application_name,
-                                            }
-                                    else:
-                                        application_process_tool = (
-                                            self._extract_application_process_tool(
-                                                state.user_input
-                                            )
-                                        )
-                                        if application_process_tool:
-                                            (
-                                                fallback_tool_name,
-                                                fallback_tool_arguments,
-                                            ) = application_process_tool
 
-            if state.iteration == 1:
-                window_tool = self._extract_window_tool(state.user_input)
-                if window_tool:
-                    fallback_tool_name, fallback_tool_arguments = window_tool
-                    user_confirmed = False
+                for extractor in (
+                    self._extract_window_tool,
+                    self._extract_file_tool,
+                    self._extract_browser_tool,
+                ):
+                    request = extractor(state.user_input)
+                    if not request:
+                        continue
 
-            if state.iteration == 1:
-                files_tool = self._extract_file_tool(state.user_input)
-                if files_tool:
-                    fallback_tool_name, fallback_tool_arguments = files_tool
-                    definition = self.registry.get_definition(fallback_tool_name)
-                    user_confirmed = bool(
-                        definition and definition.permission == "confirmation"
-                    )
+                    fallback_tool = request
+                    forced_tool = request
 
-            if state.iteration == 1:
-                browser_tool = self._extract_browser_tool(state.user_input)
-                if browser_tool:
-                    fallback_tool_name, fallback_tool_arguments = browser_tool
-                    definition = self.registry.get_definition(fallback_tool_name)
-                    user_confirmed = bool(
-                        definition and definition.permission == "confirmation"
-                    )
-
+            fallback_tool_name, fallback_tool_arguments = fallback_tool or (
+                None,
+                None,
+            )
+            tool_choice = None
             if fallback_tool_name:
                 tool_choice = {
                     "type": "function",
@@ -166,6 +101,8 @@ class AgentLoop:
                 }
 
             request_started = time.perf_counter()
+            if cancellation_token and cancellation_token.cancelled:
+                return cancellation_result()
             response = self.client.chat_with_tools(
                 messages=self.context_manager.get_messages(),
                 tools=self.registry.get_ollama_tools(),
@@ -179,108 +116,16 @@ class AgentLoop:
             )
 
             message = response["message"]
+            if cancellation_token and cancellation_token.cancelled:
+                return cancellation_result()
 
             # ----------------------------------
             # STEP 2: CHECK FOR TOOL CALLS
             # ----------------------------------
 
             tool_calls = message.get("tool_calls") or []
-            if browser_tool:
-                tool_name, arguments = browser_tool
-                tool_calls = [
-                    {
-                        "id": f"pbj-{tool_name}",
-                        "function": {
-                            "name": tool_name,
-                            "arguments": arguments,
-                        },
-                    }
-                ]
-                message = {
-                    "role": "assistant",
-                    "content": "",
-                    "tool_calls": tool_calls,
-                }
-            elif files_tool:
-                tool_name, arguments = files_tool
-                tool_calls = [
-                    {
-                        "id": f"pbj-{tool_name}",
-                        "function": {
-                            "name": tool_name,
-                            "arguments": arguments,
-                        },
-                    }
-                ]
-                message = {
-                    "role": "assistant",
-                    "content": "",
-                    "tool_calls": tool_calls,
-                }
-            elif window_tool:
-                tool_name, arguments = window_tool
-                tool_calls = [
-                    {
-                        "id": f"pbj-{tool_name}",
-                        "function": {
-                            "name": tool_name,
-                            "arguments": arguments,
-                        },
-                    }
-                ]
-                message = {
-                    "role": "assistant",
-                    "content": "",
-                    "tool_calls": tool_calls,
-                }
-            elif screenshot_tool:
-                tool_name, arguments = screenshot_tool
-                tool_calls = [
-                    {
-                        "id": f"pbj-{tool_name}",
-                        "function": {
-                            "name": tool_name,
-                            "arguments": arguments,
-                        },
-                    }
-                ]
-                message = {
-                    "role": "assistant",
-                    "content": "",
-                    "tool_calls": tool_calls,
-                }
-            elif mouse_tool:
-                tool_name, arguments = mouse_tool
-                tool_calls = [
-                    {
-                        "id": f"pbj-{tool_name}",
-                        "function": {
-                            "name": tool_name,
-                            "arguments": arguments,
-                        },
-                    }
-                ]
-                message = {
-                    "role": "assistant",
-                    "content": "",
-                    "tool_calls": tool_calls,
-                }
-            elif keyboard_tool:
-                tool_name, arguments = keyboard_tool
-                tool_calls = [
-                    {
-                        "id": f"pbj-{tool_name}",
-                        "function": {
-                            "name": tool_name,
-                            "arguments": arguments,
-                        },
-                    }
-                ]
-                message = {
-                    "role": "assistant",
-                    "content": "",
-                    "tool_calls": tool_calls,
-                }
+            if forced_tool:
+                tool_calls, message = self._forced_tool_call(*forced_tool)
             elif fallback_tool_name and (
                 not tool_calls
                 or not any(
@@ -288,20 +133,10 @@ class AgentLoop:
                     for call in tool_calls
                 )
             ):
-                tool_calls = [
-                    {
-                        "id": f"pbj-{fallback_tool_name}",
-                        "function": {
-                            "name": fallback_tool_name,
-                            "arguments": fallback_tool_arguments,
-                        },
-                    }
-                ]
-                message = {
-                    "role": "assistant",
-                    "content": "",
-                    "tool_calls": tool_calls,
-                }
+                tool_calls, message = self._forced_tool_call(
+                    fallback_tool_name,
+                    fallback_tool_arguments,
+                )
 
             # Preserve the complete assistant message,
             # including tool calls, in conversation history.
@@ -340,6 +175,8 @@ class AgentLoop:
             # ----------------------------------
 
             for tool_call in tool_calls:
+                if cancellation_token and cancellation_token.cancelled:
+                    return cancellation_result()
 
                 function = tool_call.get("function", {})
 
@@ -355,7 +192,7 @@ class AgentLoop:
                 result = self.executor.execute(
                     tool_name,
                     arguments,
-                    user_confirmed=user_confirmed,
+                    cancellation_token=cancellation_token,
                 )
                 safe_tool_name = (
                     tool_name if self.registry.exists(tool_name) else "unknown"
@@ -415,6 +252,59 @@ class AgentLoop:
             "state": state
 
         }
+
+    def _extract_primary_tool_request(
+        self,
+        user_input: str,
+    ) -> tuple[tuple[str, dict] | None, tuple[str, dict] | None]:
+        for extractor, force_request in (
+            (self._extract_screenshot_tool, True),
+            (self._extract_mouse_tool, True),
+            (self._extract_keyboard_tool, True),
+            (self._extract_clipboard_tool, False),
+        ):
+            request = extractor(user_input)
+            if request:
+                forced_tool = request if force_request else None
+                return request, forced_tool
+
+        application_name = self._extract_application_close_name(user_input)
+        if application_name:
+            request = (
+                "close_application_by_title",
+                {"application_name": application_name},
+            )
+            return request, None
+
+        monitoring_tool = self._extract_monitoring_tool_name(user_input)
+        if monitoring_tool:
+            return (monitoring_tool, {}), None
+
+        if self._is_application_launch_request(user_input):
+            application_name = self._extract_application_name(user_input)
+            if application_name:
+                return ("launch_application", {"app_name": application_name}), None
+            return None, None
+
+        return self._extract_application_process_tool(user_input), None
+
+    @staticmethod
+    def _forced_tool_call(tool_name: str, arguments: dict) -> tuple[list[dict], dict]:
+        tool_calls = [
+            {
+                "id": f"pbj-{tool_name}",
+                "function": {
+                    "name": tool_name,
+                    "arguments": arguments or {},
+                },
+            }
+        ]
+        message = {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": tool_calls,
+        }
+        return tool_calls, message
 
     @staticmethod
     def _is_application_launch_request(user_input):

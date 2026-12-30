@@ -48,7 +48,7 @@ class MouseChatIntegrationTests(unittest.TestCase):
             with patch(
                 f"tools.windows.mouse.{handler_name}",
                 return_value=result,
-            ) as handler:
+            ) as handler, patch("builtins.input", return_value="yes"):
                 engine = ChatEngine(client=client)
                 response = engine.send_message("mouse", prompt)
         finally:

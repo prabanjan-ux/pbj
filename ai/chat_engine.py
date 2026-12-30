@@ -16,7 +16,9 @@ class ChatEngine:
         self.system_prompt = self._load_system_prompt()
         self.client = client if client is not None else OllamaClient()
 
-        self.tool_manager = ToolManager()
+        self.tool_manager = ToolManager(
+            confirmation_callback=self._confirm_tool_execution,
+        )
         self.registry = self.tool_manager.registry
         self.executor = self.tool_manager.executor
 
@@ -25,6 +27,18 @@ class ChatEngine:
     def close(self):
         self.tool_manager.close()
         self.client.close()
+
+    @staticmethod
+    def _confirm_tool_execution(definition, arguments):
+        print(
+            f"\nPBJ requests confirmation for {definition.name} "
+            f"with arguments {arguments!r}.\n{definition.description}"
+        )
+        try:
+            answer = input("Allow this action? [y/N]: ")
+        except EOFError:
+            return False
+        return answer.strip().casefold() in {"y", "yes"}
 
     def _load_system_prompt(self):
         prompt_path = Path(__file__).parent / "prompts" / "system_prompt.txt"
@@ -64,6 +78,9 @@ class ChatEngine:
         )
         result = self._agents[session_id].chat(user_message)
 
+        if result.get("cancelled"):
+            return result.get("response", "Task stopped by user.")
+
         if result.get("success"):
             response = result["response"]
             self.conversation_manager.add_message(
@@ -80,6 +97,10 @@ class ChatEngine:
         self.conversation_manager.clear_session(session_id)
         if session_id in self._agents:
             self._agents[session_id].clear_conversation()
+
+    def stop_session(self, session_id):
+        agent = self._agents.get(session_id)
+        return agent.stop() if agent else False
 
     def get_history(self, session_id):
         return self.conversation_manager.get_history(session_id)
