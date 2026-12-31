@@ -1,12 +1,11 @@
 import logging
 
-from ai.ollama_client import OllamaClient
 from ai.model_provider import ProvidersUnavailable
+from ai.provider_router import ProviderRouter
 
 from tools.cancellation import CancellationToken
 
 from .agent_loop import AgentLoop
-from .context_manager import ContextManager
 from .state import AgentState
 
 logger = logging.getLogger(__name__)
@@ -20,7 +19,6 @@ class PBJAgent:
         registry,
         executor,
         max_iterations: int = 10,
-        context_manager=None,
         client=None,
     ):
 
@@ -32,12 +30,8 @@ class PBJAgent:
 
         self.max_iterations = max_iterations
 
-        self.client = client if client is not None else OllamaClient()
+        self.client = client if client is not None else ProviderRouter()
         self._owns_client = client is None
-
-        self.context_manager = (
-            context_manager or ContextManager()
-        )
         self._cancellation_token = None
 
         self.agent_loop = AgentLoop(
@@ -45,15 +39,18 @@ class PBJAgent:
             model=self.model,
             registry=self.registry,
             executor=self.executor,
-            context_manager=self.context_manager,
-            max_iterations=self.max_iterations
+            max_iterations=self.max_iterations,
         )
 
     # ======================================
     # PROCESS USER REQUEST
     # ======================================
 
-    def chat(self, user_input: str):
+    def chat(
+        self,
+        user_input: str,
+        recent_history: list[dict] | None = None,
+    ):
 
         if not isinstance(user_input, str) or not user_input.strip():
 
@@ -75,6 +72,7 @@ class PBJAgent:
                 return self.agent_loop.run(
                     state,
                     cancellation_token=cancellation_token,
+                    recent_history=recent_history,
                 )
 
         except KeyboardInterrupt:
@@ -126,23 +124,7 @@ class PBJAgent:
         self._cancellation_token.cancel()
         return True
 
-    # ======================================
-    # CLEAR CONVERSATION
-    # ======================================
-
-    def clear_conversation(self):
-
-        self.context_manager.clear_context()
-
     def close(self):
 
         if self._owns_client:
             self.client.close()
-
-    # ======================================
-    # GET CONVERSATION HISTORY
-    # ======================================
-
-    def get_conversation_history(self):
-
-        return self.context_manager.get_messages()

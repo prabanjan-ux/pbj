@@ -1,7 +1,5 @@
 import logging
-from pathlib import Path
 
-from agent import ContextManager as AgentContextManager
 from agent import PBJAgent
 from ai.conversation_manager import ConversationManager
 from ai.provider_router import ProviderRouter
@@ -11,13 +9,13 @@ logger = logging.getLogger(__name__)
 
 
 class ChatEngine:
-    def __init__(self, client=None):
+    def __init__(self, client=None, acting_lock=None):
         self.conversation_manager = ConversationManager(max_turns=20)
-        self.system_prompt = self._load_system_prompt()
         self.client = client if client is not None else ProviderRouter()
 
         self.tool_manager = ToolManager(
             confirmation_callback=self._confirm_tool_execution,
+            acting_lock=acting_lock,
         )
         self.registry = self.tool_manager.registry
         self.executor = self.tool_manager.executor
@@ -40,21 +38,11 @@ class ChatEngine:
             return False
         return answer.strip().casefold() in {"y", "yes"}
 
-    def _load_system_prompt(self):
-        prompt_path = Path(__file__).parent / "prompts" / "system_prompt.txt"
-        with prompt_path.open("r", encoding="utf-8") as file:
-            return file.read().strip()
-
     def _create_agent(self):
-        context_manager = AgentContextManager(
-            system_prompt=self.system_prompt,
-            max_messages=20,
-        )
         return PBJAgent(
             model=self.client.model,
             registry=self.registry,
             executor=self.executor,
-            context_manager=context_manager,
             client=self.client,
         )
 
@@ -70,24 +58,29 @@ class ChatEngine:
             self.start_session(session_id)
 
         user_message = user_message.strip()
+        recent_history = self.conversation_manager.get_history(session_id)[-8:]
         logger.debug("Processing chat request")
         self.conversation_manager.add_message(
             session_id,
             "user",
             user_message,
         )
-        result = self._agents[session_id].chat(user_message)
+        result = self._agents[session_id].chat(
+            user_message,
+            recent_history=recent_history,
+        )
 
         if result.get("cancelled"):
             return result.get("response", "Task stopped by user.")
 
         if result.get("success"):
             response = result["response"]
-            self.conversation_manager.add_message(
-                session_id,
-                "assistant",
-                response,
-            )
+            if not result.get("sensitive"):
+                self.conversation_manager.add_message(
+                    session_id,
+                    "assistant",
+                    response,
+                )
             return response
 
         if result.get("provider_unavailable"):
@@ -98,8 +91,6 @@ class ChatEngine:
 
     def clear_conversation(self, session_id):
         self.conversation_manager.clear_session(session_id)
-        if session_id in self._agents:
-            self._agents[session_id].clear_conversation()
 
     def stop_session(self, session_id):
         agent = self._agents.get(session_id)

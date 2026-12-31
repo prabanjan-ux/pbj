@@ -17,6 +17,7 @@ READ_ONLY_TOOLS = frozenset({
     "search_process",
     "get_process_details",
     "read_clipboard",
+    "read_file",
     "get_mouse_position",
     "get_all_windows",
     "get_active_window",
@@ -112,6 +113,8 @@ class PermissionManager:
                 return True
             return (
                 {"alt", "f4"}.issubset(keys)
+                or {"ctrl", "f4"}.issubset(keys)
+                or {"ctrl", "shift", "w"}.issubset(keys)
                 or (
                     bool({"ctrl", "control"} & keys)
                     and bool(keys & {"w", "q", "x"})

@@ -214,8 +214,9 @@ def get_default_tools() -> list[ToolDefinition]:
         _tool(
             name="launch_application",
             description=(
-                "Launch an approved Windows application by its registered name. "
-                "Only applications in the approved allowlist can be launched."
+                "Launch a Windows application by name. Try configured direct "
+                "launch entries first, then match installed apps in the Start "
+                "menu, including Store apps."
             ),
             properties={
                 "app_name": _property(
@@ -717,6 +718,26 @@ _tool(
 ),
 
 _tool(
+    name="read_file",
+    description=(
+        "Read a bounded amount of UTF-8 text from a file in PBJ's permitted "
+        "directories. File contents are sensitive and stay on the local model."
+    ),
+    properties={
+        "path": _property("string", "File path."),
+        "max_bytes": _property(
+            "integer",
+            "Maximum bytes to read, from 1 to 65536.",
+            minimum=1,
+            maximum=65536,
+        ),
+    },
+    required=("path",),
+    permission="automatic",
+    timeout=10,
+),
+
+_tool(
     name="get_file_info",
     description="Get detailed information about a file or folder.",
     properties={
@@ -1016,6 +1037,29 @@ _tool(
         "Returns the browser's running status."
     ),
     permission="automatic"
+),
+
+_tool(
+    name="open_website",
+    description=(
+        "Open YouTube, Google, or an HTTP/HTTPS URL in Chrome, Edge, or the "
+        "default browser. An optional query searches the selected site."
+    ),
+    properties={
+        "browser": _property(
+            "string",
+            "Browser to use.",
+            enum=["chrome", "edge", "default"],
+        ),
+        "site": _property(
+            "string",
+            "youtube, google, or an HTTP/HTTPS URL.",
+        ),
+        "query": _property("string", "Optional search text."),
+    },
+    required=("browser", "site"),
+    permission="automatic",
+    timeout=10,
 ),
 
     ]

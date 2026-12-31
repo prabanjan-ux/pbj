@@ -9,8 +9,12 @@ class AgentState:
     messages: list = field(default_factory=list)
     iteration: int = 0
     max_iterations: int = 10
+    model_calls: int = 0
+    actions: int = 0
+    sensitive: bool = False
     executed_tools: list = field(default_factory=list)
     errors: list = field(default_factory=list)
+    seen_actions: set = field(default_factory=set)
     status: str = "idle"
     final_response: Optional[str] = None
 
@@ -65,7 +69,11 @@ class AgentState:
         self.user_input = ""
         self.messages.clear()
         self.iteration = 0
+        self.model_calls = 0
+        self.actions = 0
+        self.sensitive = False
         self.executed_tools.clear()
         self.errors.clear()
+        self.seen_actions.clear()
         self.status = "idle"
         self.final_response = None

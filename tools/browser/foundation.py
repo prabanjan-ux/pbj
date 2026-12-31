@@ -1,5 +1,6 @@
 
 from .manager import browser_manager
+from .navigation import open_website
 
 def launch_browser():
     return browser_manager.launch()

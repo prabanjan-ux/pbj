@@ -66,7 +66,7 @@ class ProviderRoutingTests(unittest.TestCase):
         router = ProviderRouter(
             copy.deepcopy(PROVIDER_SETTINGS),
             environment=(
-                env if env is not None else {"GROK_API_KEY": "gsk_test"}
+                env if env is not None else {"GROQ_API_KEY": "groq-test-key"}
             ),
             provider_overrides=providers,
             quota_manager=quota,
@@ -235,40 +235,7 @@ class ProviderRoutingTests(unittest.TestCase):
         self.assertEqual(groq.calls, [])
         self.assertEqual(len(gemini.calls), 1)
 
-    def test_grok_key_prefix_selects_xai_endpoint_model_and_provider_id(self):
-        captured = {}
-
-        def create_provider(**kwargs):
-            captured.update(kwargs)
-            return FakeProvider(
-                "xai",
-                kwargs["model"],
-                [response("xai", kwargs["model"])],
-            )
-
-        with patch(
-            "ai.provider_router.OpenAICompatibleProvider",
-            side_effect=create_provider,
-        ):
-            quota = QuotaManager(":memory:", {})
-            self.addCleanup(quota.close)
-            router = ProviderRouter(
-                copy.deepcopy(PROVIDER_SETTINGS),
-                environment={"GROK_API_KEY": "xai-test"},
-                provider_overrides={"ollama": FakeProvider(
-                    "ollama",
-                    "local-model",
-                    [response("ollama", "local-model")],
-                )},
-                quota_manager=quota,
-            )
-            self.addCleanup(router.close)
-
-        self.assertEqual(captured["provider_id"], "xai")
-        self.assertEqual(captured["base_url"], "https://api.grok.com/v1")
-        self.assertEqual(captured["model"], "grok-4.7")
-
-    def test_groq_key_prefix_selects_groq_endpoint_and_model(self):
+    def test_groq_key_uses_configured_endpoint_and_model_without_prefix_routing(self):
         captured = {}
 
         def create_provider(**kwargs):
@@ -287,7 +254,7 @@ class ProviderRoutingTests(unittest.TestCase):
             self.addCleanup(quota.close)
             router = ProviderRouter(
                 copy.deepcopy(PROVIDER_SETTINGS),
-                environment={"GROK_API_KEY": "gsk_test"},
+                environment={"GROQ_API_KEY": "groq-test-key"},
                 provider_overrides={
                     "ollama": FakeProvider(
                         "ollama",
@@ -303,19 +270,36 @@ class ProviderRoutingTests(unittest.TestCase):
         self.assertEqual(captured["base_url"], "https://api.groq.com/openai/v1")
         self.assertEqual(captured["model"], "openai/gpt-oss-20b")
 
-    def test_invalid_key_prefix_fails_without_exposing_key(self):
-        secret = "do-not-log-this-key"
+    def test_xai_key_prefix_selects_xai_route(self):
+        xai = FakeProvider(
+            "xai",
+            "xai-model",
+            [response("xai", "xai-model", "xAI selected")],
+        )
         quota = QuotaManager(":memory:", {})
         self.addCleanup(quota.close)
-        with self.assertRaises(ValueError) as raised:
-            ProviderRouter(
-                copy.deepcopy(PROVIDER_SETTINGS),
-                environment={"GROK_API_KEY": secret},
-                provider_overrides={},
-                quota_manager=quota,
-            )
+        router = ProviderRouter(
+            copy.deepcopy(PROVIDER_SETTINGS),
+            environment={"GROK_API_KEY": "xai-test-key"},
+            provider_overrides={
+                "xai": xai,
+                "ollama": FakeProvider(
+                    "ollama",
+                    "local-model",
+                    [response("ollama", "local-model")],
+                ),
+            },
+            quota_manager=quota,
+        )
+        self.addCleanup(router.close)
 
-        self.assertNotIn(secret, str(raised.exception))
+        result = router.chat_with_tools(
+            [{"role": "user", "content": "hello"}],
+            tools=None,
+        )
+
+        self.assertEqual(result["provider"], "xai")
+        self.assertEqual(len(xai.calls), 1)
 
     def test_all_provider_failures_are_reported_without_request_content(self):
         prompt = "private clipboard-like text"
@@ -450,6 +434,34 @@ class ProviderRoutingTests(unittest.TestCase):
         self.assertTrue(raised.exception.retryable)
         self.assertEqual(raised.exception.status_code, 429)
         self.assertEqual(raised.exception.headers["retry-after"], "9")
+
+    def test_openai_compatible_retries_required_http_statuses(self):
+        for status_code in (400, 401, 413, 429, 500):
+            provider = OpenAICompatibleProvider(
+                provider_id="groq",
+                base_url="https://api.groq.com/openai/v1",
+                api_key="test-key",
+                model="openai/gpt-oss-20b",
+                timeout=10,
+                max_output_tokens=256,
+                temperature=0.2,
+            )
+            self.addCleanup(provider.close)
+            http_response = httpx.Response(
+                status_code,
+                request=httpx.Request(
+                    "POST",
+                    "https://api.groq.com/openai/v1/chat/completions",
+                ),
+            )
+            with self.subTest(status_code=status_code), patch.object(
+                provider._http,
+                "post",
+                return_value=http_response,
+            ):
+                with self.assertRaises(ProviderRequestError) as raised:
+                    provider.complete([{"role": "user", "content": "hello"}])
+                self.assertTrue(raised.exception.retryable)
 
     def test_openai_compatible_bad_json_is_a_retryable_provider_failure(self):
         http_response = httpx.Response(

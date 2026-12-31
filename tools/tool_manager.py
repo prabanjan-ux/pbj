@@ -35,7 +35,7 @@ class ToolManager:
             acting_lock=acting_lock,
         )
 
-        # Approved applications that PBJ is allowed to launch.
+        # Direct-launch entries; application launching also falls back to Start.
         self.allowed_applications = (
             allowed_applications
             if allowed_applications is not None
@@ -113,7 +113,7 @@ class ToolManager:
 
     def _find_handler(self, tool_name: str) -> Callable | None:
 
-        # Application launch needs the approved application allowlist.
+        # Try configured direct-launch entries before Start menu resolution.
         if tool_name == "launch_application":
 
             return lambda app_name: application_manager.launch_application(

@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from contextlib import contextmanager
 import json
+import math
 import threading
 from typing import Any
 
@@ -277,28 +278,79 @@ class ToolExecutor:
                     "message": f"Unexpected arguments: {list(unexpected)}"
                 }
 
-        # Check argument types
+        # Check argument values before permission checks or handler execution.
         for name, value in arguments.items():
-
             if name not in properties:
                 continue
-
-            expected_type = properties[name].get("type")
-
-            if not self._check_type(value, expected_type):
-
-                return {
-                    "valid": False,
-                    "message": (
-                        f"Invalid type for '{name}'. "
-                        f"Expected {expected_type}."
-                    )
-                }
+            error = self._validate_value(
+                properties[name],
+                value,
+                name,
+            )
+            if error:
+                return {"valid": False, "message": error}
 
         return {
             "valid": True,
             "message": "Arguments validated."
         }
+
+    def _validate_value(
+        self,
+        schema: dict,
+        value: Any,
+        path: str,
+    ) -> str | None:
+        expected_type = schema.get("type")
+        if not self._check_type(value, expected_type):
+            return f"Invalid type for '{path}'. Expected {expected_type}."
+
+        if "enum" in schema and value not in schema["enum"]:
+            return f"Invalid value for '{path}'."
+
+        if expected_type in {"integer", "number"}:
+            if isinstance(value, float) and not math.isfinite(value):
+                return f"'{path}' must be a finite number."
+            if "minimum" in schema and value < schema["minimum"]:
+                return f"'{path}' must be at least {schema['minimum']}."
+            if "maximum" in schema and value > schema["maximum"]:
+                return f"'{path}' must be at most {schema['maximum']}."
+
+        if expected_type == "array":
+            if len(value) < schema.get("minItems", 0):
+                return f"'{path}' has too few items."
+            if len(value) > schema.get("maxItems", float("inf")):
+                return f"'{path}' has too many items."
+            item_schema = schema.get("items")
+            if isinstance(item_schema, dict):
+                for index, item in enumerate(value):
+                    error = self._validate_value(
+                        item_schema,
+                        item,
+                        f"{path}[{index}]",
+                    )
+                    if error:
+                        return error
+
+        if expected_type == "object":
+            nested_properties = schema.get("properties", {})
+            missing = set(schema.get("required", [])) - set(value)
+            if missing:
+                return f"Missing required arguments in '{path}': {sorted(missing)}"
+            if schema.get("additionalProperties") is False:
+                unexpected = set(value) - set(nested_properties)
+                if unexpected:
+                    return f"Unexpected arguments in '{path}': {sorted(unexpected)}"
+            for name, nested_value in value.items():
+                if name in nested_properties:
+                    error = self._validate_value(
+                        nested_properties[name],
+                        nested_value,
+                        f"{path}.{name}",
+                    )
+                    if error:
+                        return error
+        return None
 
     # ======================================================
     # 3. TYPE VALIDATION

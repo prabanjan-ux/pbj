@@ -1,63 +1,12 @@
 import unittest
 from unittest.mock import patch
 
-from agent.agent_loop import AgentLoop
-from ai.chat_engine import ChatEngine
-from config import OLLAMA_MODEL
-
-
-class ClipboardOllamaClient:
-    model = OLLAMA_MODEL
-
-    def __init__(self):
-        self.calls = []
-        self.closed = False
-
-    def chat_with_tools(self, messages, tools, model, tool_choice=None):
-        self.calls.append(
-            {
-                "messages": messages,
-                "tools": tools,
-                "model": model,
-                "tool_choice": tool_choice,
-            }
-        )
-        if len(self.calls) == 1:
-            return {
-                "message": {
-                    "role": "assistant",
-                    "content": "I couldn't select a clipboard tool.",
-                }
-            }
-        return {
-            "message": {
-                "role": "assistant",
-                "content": "Clipboard request completed.",
-            }
-        }
-
-    def close(self):
-        self.closed = True
+from tests.agent_fakes import ScriptedAgentClient, TestChatEngine as ChatEngine
 
 
 class ClipboardChatIntegrationTests(unittest.TestCase):
-    def _run_prompt(self, prompt, handler_name, result):
-        client = ClipboardOllamaClient()
-        engine = None
-        try:
-            with patch(
-                f"tools.windows.clipboard.{handler_name}",
-                return_value=result,
-            ) as handler, patch("builtins.input", return_value="yes"):
-                engine = ChatEngine(client=client)
-                response = engine.send_message("clipboard", prompt)
-        finally:
-            if engine is not None:
-                engine.close()
-        return client, handler, response
-
     def test_clipboard_tools_are_registered_for_main_chat(self):
-        engine = ChatEngine(client=ClipboardOllamaClient())
+        engine = ChatEngine(client=ScriptedAgentClient(reply="Hello."))
         try:
             for name in (
                 "copy_to_clipboard",
@@ -68,79 +17,64 @@ class ClipboardChatIntegrationTests(unittest.TestCase):
         finally:
             engine.close()
 
+    def _run_action(self, prompt, tool_name, arguments, result):
+        client = ScriptedAgentClient(tool_calls=[{
+            "tool_name": tool_name,
+            "arguments": arguments,
+        }])
+        engine = None
+        with patch(
+            f"tools.windows.clipboard.{tool_name}",
+            return_value=result,
+        ) as handler, patch("builtins.input", return_value="yes"):
+            try:
+                engine = ChatEngine(client=client)
+                response = engine.send_message("clipboard", prompt)
+                history = engine.get_history("clipboard")
+            finally:
+                if engine:
+                    engine.close()
+        return client, handler, response, history
+
     def test_copy_prompt_sends_explicit_text_to_clipboard_tool(self):
-        client, copy, response = self._run_prompt(
+        client, copy, response, _ = self._run_action(
             'Copy "remember this" to my clipboard',
             "copy_to_clipboard",
-            {
-                "success": True,
-                "message": "Clipboard content updated successfully.",
-            },
+            {"text": "remember this"},
+            {"success": True, "message": "Clipboard updated."},
         )
 
-        self.assertEqual(response, "Clipboard request completed.")
+        self.assertIn("copy_to_clipboard", response)
         copy.assert_called_once_with(text="remember this")
         self.assertEqual(
-            client.calls[0]["tool_choice"],
-            {
-                "type": "function",
-                "function": {"name": "copy_to_clipboard"},
-            },
-        )
-        self.assertTrue(
-            any(
-                message.get("role") == "tool"
-                for message in client.calls[1]["messages"]
-            )
+            [tool["function"]["name"] for tool in client.calls[1]["tools"]],
+            ["copy_to_clipboard"],
         )
 
-    def test_read_prompt_calls_clipboard_read_tool(self):
-        client, read, response = self._run_prompt(
+    def test_read_prompt_runs_locally_and_does_not_store_clipboard_text(self):
+        client, read, response, history = self._run_action(
             "What is in my clipboard?",
             "read_clipboard",
-            {"success": True, "content": "clipboard value"},
+            {},
+            {"success": True, "content": "private clipboard value"},
         )
 
-        self.assertEqual(response, "Clipboard request completed.")
+        self.assertIn("private clipboard value", response)
         read.assert_called_once_with()
-        self.assertEqual(
-            client.calls[0]["tool_choice"],
-            {
-                "type": "function",
-                "function": {"name": "read_clipboard"},
-            },
-        )
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["role"], "user")
 
-    def test_clear_prompt_calls_clipboard_clear_tool_with_confirmation(self):
-        client, clear, response = self._run_prompt(
+    def test_clear_prompt_calls_clipboard_tool_with_explicit_confirmation(self):
+        client, clear, response, _ = self._run_action(
             "Clear my clipboard",
             "clear_clipboard",
-            {
-                "success": True,
-                "message": "Clipboard cleared successfully.",
-            },
+            {},
+            {"success": True, "message": "Clipboard cleared."},
         )
 
-        self.assertEqual(response, "Clipboard request completed.")
+        self.assertIn("clear_clipboard", response)
         clear.assert_called_once_with()
-        self.assertEqual(
-            client.calls[0]["tool_choice"],
-            {
-                "type": "function",
-                "function": {"name": "clear_clipboard"},
-            },
-        )
-
-    def test_unrelated_clipboard_word_does_not_trigger_a_tool(self):
-        self.assertIsNone(
-            AgentLoop._extract_clipboard_tool(
-                "I use clipboard managers sometimes."
-            )
-        )
-        self.assertEqual(
-            AgentLoop._extract_clipboard_tool("Clear my clipboard"),
-            ("clear_clipboard", {}),
-        )
+        self.assertEqual(len(client.calls), 2)
 
 
 if __name__ == "__main__":

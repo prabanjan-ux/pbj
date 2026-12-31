@@ -8,12 +8,24 @@ ollama:
   host: http://localhost:11434
   model: qwen2.5:3b
   timeout: 120
-  temperature: 0.7
+  temperature: 0.2
+  num_ctx: 8192
 
 providers:
   # Configure these account/model limits; null uses only received rate headers.
   order:
-    - grok
+    - groq
+    - xai
+    - gemini
+    - ollama
+  planner_order:
+    - gemini
+    - groq
+    - xai
+    - ollama
+  worker_order:
+    - groq
+    - xai
     - gemini
     - ollama
   timeout: 45
@@ -32,7 +44,7 @@ providers:
         daily_reset_timezone: null
         daily_reset_hour: 0
     xai:
-      base_url: https://api.grok.com/v1
+      base_url: https://api.x.ai/v1
       model: grok-4.7
       limits:
         requests_per_minute: null

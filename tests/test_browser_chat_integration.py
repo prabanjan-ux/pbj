@@ -1,119 +1,97 @@
 import unittest
 from unittest.mock import patch
 
-from agent.agent_loop import AgentLoop
-from ai.chat_engine import ChatEngine
-from config import OLLAMA_MODEL
-
-
-class BrowserOllamaClient:
-    model = OLLAMA_MODEL
-
-    def __init__(self):
-        self.calls = []
-
-    def chat_with_tools(self, messages, tools, model, tool_choice=None):
-        self.calls.append(
-            {
-                "messages": messages,
-                "tools": tools,
-                "model": model,
-                "tool_choice": tool_choice,
-            }
-        )
-        if len(self.calls) == 1:
-            return {
-                "message": {
-                    "role": "assistant",
-                    "content": "I couldn't select a browser tool.",
-                }
-            }
-        return {
-            "message": {
-                "role": "assistant",
-                "content": "Browser request completed.",
-            }
-        }
-
-    def close(self):
-        pass
+from tests.agent_fakes import ScriptedAgentClient, TestChatEngine as ChatEngine
 
 
 class BrowserChatIntegrationTests(unittest.TestCase):
-    def _run_prompt(self, prompt, handler_name, result):
-        client = BrowserOllamaClient()
-        engine = None
-        try:
-            with patch(
-                f"tools.browser.foundation.{handler_name}",
-                return_value=result,
-            ) as handler, patch("builtins.input", return_value="yes"):
-                engine = ChatEngine(client=client)
-                response = engine.send_message("browser", prompt)
-        finally:
-            if engine is not None:
-                engine.close()
-        return client, handler, response
-
     def test_browser_tools_are_registered_for_main_chat(self):
-        engine = ChatEngine(client=BrowserOllamaClient())
+        engine = ChatEngine(client=ScriptedAgentClient(reply="Hello."))
         try:
-            for name in ("launch_browser", "close_browser", "browser_status"):
+            for name in (
+                "launch_browser",
+                "close_browser",
+                "browser_status",
+                "open_website",
+            ):
                 self.assertTrue(engine.tool_manager.tool_exists(name), name)
         finally:
             engine.close()
 
-    def test_launch_prompt_calls_browser_manager(self):
-        client, launch, response = self._run_prompt(
-            "Open the browser",
-            "launch_browser",
-            {"success": True, "message": "PBJ browser launched."},
-        )
-
-        self.assertEqual(response, "Browser request completed.")
-        launch.assert_called_once_with()
-        self.assertEqual(
-            client.calls[0]["tool_choice"],
-            {
-                "type": "function",
-                "function": {"name": "launch_browser"},
+    def test_website_search_uses_browser_worker_and_encoded_tool_arguments(self):
+        client = ScriptedAgentClient(tool_calls=[{
+            "tool_name": "open_website",
+            "arguments": {
+                "browser": "chrome",
+                "site": "youtube",
+                "query": "lofi",
             },
-        )
-
-    def test_close_prompt_passes_permission_and_calls_manager(self):
-        _, close, response = self._run_prompt(
-            "Close PBJ's browser",
-            "close_browser",
-            {"success": True, "message": "PBJ browser closed."},
-        )
-
-        self.assertEqual(response, "Browser request completed.")
-        close.assert_called_once_with()
-
-    def test_status_prompt_calls_browser_status_tool(self):
-        client, status, response = self._run_prompt(
-            "Is the browser running?",
-            "get_browser_status",
-            {"running": True, "profile": "browser-profile"},
-        )
-
-        self.assertEqual(response, "Browser request completed.")
-        status.assert_called_once_with()
-        self.assertEqual(
-            client.calls[0]["tool_choice"],
-            {
-                "type": "function",
-                "function": {"name": "browser_status"},
+        }])
+        engine = None
+        with patch(
+            "tools.browser.foundation.open_website",
+            return_value={
+                "success": True,
+                "message": "Opened YouTube search.",
             },
+        ) as open_website:
+            try:
+                engine = ChatEngine(client=client)
+                response = engine.send_message(
+                    "browser",
+                    "Search YouTube for lofi in Chrome.",
+                )
+            finally:
+                if engine:
+                    engine.close()
+
+        self.assertIn("open_website", response)
+        open_website.assert_called_once_with(
+            browser="chrome",
+            site="youtube",
+            query="lofi",
+        )
+        self.assertIsNone(client.calls[0]["tools"])
+        self.assertEqual(
+            [tool["function"]["name"] for tool in client.calls[1]["tools"]],
+            ["open_website"],
         )
 
-    def test_browser_routing_does_not_override_named_app_launch(self):
-        self.assertIsNone(AgentLoop._extract_browser_tool("Open Chrome"))
-        self.assertIsNone(AgentLoop._extract_browser_tool("Open Chrome browser"))
+    def test_named_app_launch_is_owned_by_apps_worker_not_browser_worker(self):
+        client = ScriptedAgentClient(tool_calls=[{
+            "tool_name": "launch_application",
+            "arguments": {"app_name": "Chrome"},
+        }])
+        engine = None
+        with patch(
+            "tools.windows.applications.launch_application",
+            return_value={"success": True, "message": "Opened Chrome."},
+        ) as launch:
+            try:
+                engine = ChatEngine(client=client)
+                response = engine.send_message("browser", "Open Chrome.")
+            finally:
+                if engine:
+                    engine.close()
+
+        self.assertIn("launch_application", response)
+        self.assertEqual(launch.call_args.kwargs["app_name"], "Chrome")
         self.assertEqual(
-            AgentLoop._extract_browser_tool("Launch PBJ browser"),
-            ("launch_browser", {}),
+            [tool["function"]["name"] for tool in client.calls[1]["tools"]],
+            ["launch_application"],
         )
+
+    def test_plain_browser_question_returns_without_tools(self):
+        client = ScriptedAgentClient(reply="A browser displays web pages.")
+        engine = ChatEngine(client=client)
+        try:
+            response = engine.send_message("browser", "What is a browser?")
+        finally:
+            engine.close()
+
+        self.assertEqual(response, "A browser displays web pages.")
+        self.assertEqual(len(client.calls), 1)
+        self.assertIsNone(client.calls[0]["tools"])
 
 
 if __name__ == "__main__":

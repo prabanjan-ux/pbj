@@ -33,6 +33,13 @@ def run_text_mode(engine):
             print("\nPBJ: Conversation cleared.")
             continue
 
+        if user_input.casefold() == "stop":
+            if engine.stop_session(session_id):
+                print("\nPBJ: Stop requested.")
+            else:
+                print("\nPBJ: No task is currently running.")
+            continue
+
         if user_input.casefold() == "/usage":
             print("\nPBJ model usage")
             print(engine.get_usage())

@@ -7,6 +7,7 @@ import httpx
 from config import (
     OLLAMA_HOST,
     OLLAMA_MODEL,
+    OLLAMA_NUM_CTX,
     OLLAMA_TIMEOUT,
     OLLAMA_TEMPERATURE,
 )
@@ -200,7 +201,7 @@ class OllamaClient:
             "stream": True,
             "options": {
                 "temperature": OLLAMA_TEMPERATURE,
-                "num_ctx": 4096,
+                "num_ctx": OLLAMA_NUM_CTX,
                 "num_predict": 512,
             },
         }

@@ -1,44 +1,65 @@
-# Stage 1 manual Windows checklist
+# Manual Windows checklist
 
-Use PowerShell from the repository root. Do not paste API keys into the
-terminal, test output, or chat. Cloud checks below make live requests; run
-those only when you choose to spend the provider's quota.
+Run from the repository root in PowerShell. Use a disposable folder and files.
+Do not paste API keys or private file/clipboard content into logs or reports.
+Cloud checks are optional and consume quota.
 
-## Local-only startup and persisted usage
+## Start PBJ
 
-1. Make sure `.env` exists. If it does not, copy `.env.example` to `.env`.
-   Do not overwrite an existing `.env`.
-2. In this PowerShell window, set both API keys empty for this run without
-   changing `.env`:
-   `$env:GEMINI_API_KEY = ""; $env:GROK_API_KEY = ""`
-3. In `config/settings.yaml`, set `providers.quota.database` to the disposable
-   path `data/stage1-quota-smoke.sqlite3`.
-4. Start Ollama and make sure the configured model is available.
-5. Run `.\.venv\Scripts\python.exe main.py`.
-6. Send a short plain-chat request, then enter `/usage`. Confirm it reports an
-   Ollama request and token totals.
-7. Exit PBJ, restart it, and enter `/usage` again. Confirm the counts persisted.
+1. If needed, copy `.env.example` to `.env`; do not overwrite an existing
+   `.env`.
+2. To test local-only mode in this PowerShell window, clear cloud keys for
+   this process:
+   `$env:GEMINI_API_KEY = ""; $env:GROK_API_KEY = ""; $env:GROQ_API_KEY = ""`
+3. Start Ollama and make sure the model in `config/settings.yaml` is available.
+4. Run `.\.venv\Scripts\python.exe main.py`.
+5. Ask `What is a neural network?` and confirm PBJ replies without opening an
+   application.
+6. Ask `How much battery do I have?` and confirm the answer reflects the
+   Windows tool result.
 
-## Optional cloud startup and fallback
+## Multi-step and website actions
 
-1. Only continue if you explicitly choose to make live cloud requests. Use a
-   new PowerShell window so the temporary empty key values from the local-only
-   check do not carry over.
-2. Add the appropriate keys to `.env`, and set the limits for your account and
-   model in `config/settings.yaml`. Do not guess provider limits; leave them
-   unset if you do not know them.
-3. With Ollama stopped, start PBJ and send a short, non-sensitive request.
-   Confirm it starts with the configured cloud provider and `/usage` records it.
-4. If you have configured both cloud routes, temporarily disable the first
-   route's key in `.env`, restart PBJ, and confirm the next cloud route is used.
-   This makes another live request.
-5. Restore your `.env` and Ollama settings after the checks.
+1. Ask `open chrome and search youtube for lofi`. Confirm Chrome opens first
+   and the YouTube search opens in Chrome.
+2. Ask `open edge and go to youtube`. Confirm Edge opens and then navigates to
+   YouTube.
+3. If an app is not a configured direct-launch entry, test an installed Start
+   menu app by its displayed name. Confirm PBJ reports the app it opened.
 
-## Cleanup
+## Confirmation and disposable file checks
 
-After PBJ is closed, remove only the disposable database created for this
-check:
+1. Create a disposable directory and file:
 
-```powershell
-Remove-Item data\stage1-quota-smoke.sqlite3
-```
+   ```powershell
+   $testDir = Join-Path $env:USERPROFILE 'Documents\PBJ-disposable-test'
+   New-Item -ItemType Directory -Force $testDir | Out-Null
+   Set-Content (Join-Path $testDir 'note.txt') 'Disposable test text.'
+   ```
+
+2. Ask PBJ to read `note.txt`. Confirm the response contains the file text.
+3. Ask PBJ to rename or delete only that disposable file. Confirm the prompt
+   shows the exact tool name and arguments. Answer `no` and confirm no change;
+   repeat and answer `yes` to check the authorized action.
+4. In a blank Notepad document, ask PBJ to type a disposable sentence, press
+   Enter, or use a shortcut that can submit/close/delete. Confirm each risky
+   key action prompts once with its exact arguments. Answer `no` first and
+   verify it did not run.
+5. Ask PBJ to read the clipboard only if it contains disposable text. Confirm
+   the output matches the disposable value.
+6. Close PBJ before cleaning up:
+
+   ```powershell
+   Remove-Item -LiteralPath $testDir -Recurse
+   ```
+
+## Optional provider and quota checks
+
+1. Only continue if you choose to spend live provider quota. Put keys in `.env`
+   and set only known account limits in `config/settings.yaml`.
+2. Start PBJ with Ollama stopped and a cloud provider configured. Send a
+   non-sensitive question and confirm PBJ starts.
+3. Enter `/usage`, restart PBJ, and enter `/usage` again to confirm usage
+   persists in the configured SQLite database.
+4. If multiple cloud providers are configured, temporarily make the preferred
+   one unavailable and confirm fallback. Restore all settings afterward.

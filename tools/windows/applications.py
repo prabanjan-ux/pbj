@@ -1,5 +1,7 @@
 import ctypes
+import json
 import os
+import shutil
 import subprocess
 
 from ctypes import wintypes
@@ -116,6 +118,10 @@ APPLICATION_PROCESS_NAMES = {
     "telegram": "Telegram.exe"
 }
 
+_START_APPS_COMMAND = (
+    "Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress"
+)
+
 
 # ==========================================================
 # 2. NORMALIZE APPLICATION NAME
@@ -145,7 +151,13 @@ def launch_application(
     allowed_applications: dict = None
 ) -> dict:
 
+    requested_name = app_name.strip() if isinstance(app_name, str) else ""
     app_name = normalize_application_name(app_name)
+    if not app_name:
+        return {
+            "success": False,
+            "message": "Application name cannot be empty."
+        }
 
     allowed_applications = (
         allowed_applications
@@ -155,62 +167,154 @@ def launch_application(
 
     command = allowed_applications.get(app_name)
 
-    if not command:
-        return {
-            "success": False,
-            "message": f"Application '{app_name}' is not allowed."
-        }
-
     try:
-
-        if isinstance(command, str):
-            command = [command]
-
-        if not isinstance(command, (list, tuple)) or not command:
+        if command and _launch_allowlisted_application(command):
             return {
-                "success": False,
-                "message": "Invalid launch command."
+                "success": True,
+                "message": f"Opened {requested_name}."
             }
-
-        command = [
-            os.path.expandvars(str(argument))
-            for argument in command
-        ]
-
-        if (
-            len(command) == 1
-            and command[0].lower().endswith(".lnk")
-        ):
-
-            os.startfile(command[0])
-
-        else:
-
-            subprocess.Popen(
-                command,
-                shell=False,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL
-            )
-
-        return {
-            "success": True,
-            "message": f"{app_name} launched successfully."
-        }
-
     except FileNotFoundError:
-
-        return {
-            "success": False,
-            "message": f"Executable not found: {command[0]}"
-        }
-
-    except Exception as error:
-
+        pass
+    except ValueError as error:
         return {
             "success": False,
             "message": str(error)
         }
+    except OSError as error:
+        return {
+            "success": False,
+            "message": f"Could not launch {app_name}: {error}"
+        }
+
+    try:
+        match = _find_start_menu_application(app_name)
+    except (
+        OSError,
+        subprocess.SubprocessError,
+        json.JSONDecodeError,
+        ValueError,
+    ) as error:
+        return {
+            "success": False,
+            "message": (
+                "Could not search Windows Start menu "
+                f"({type(error).__name__})."
+            )
+        }
+
+    if match is None:
+        return {
+            "success": False,
+            "message": (
+                f"{requested_name} is not installed or not in the Start menu."
+            )
+        }
+
+    try:
+        subprocess.Popen(
+            ["explorer.exe", f"shell:AppsFolder\\{match['AppID']}"],
+            shell=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL
+        )
+    except OSError as error:
+        return {
+            "success": False,
+            "message": f"Could not open {match['Name']}: {error}"
+        }
+
+    return {
+        "success": True,
+        "message": f"Opened {match['Name']}."
+    }
+
+
+def _launch_allowlisted_application(command: str | list | tuple) -> bool:
+    if isinstance(command, str):
+        command = [command]
+
+    if not isinstance(command, (list, tuple)) or not command:
+        raise ValueError("Invalid launch command.")
+
+    command = [
+        os.path.expandvars(str(argument))
+        for argument in command
+    ]
+
+    if len(command) == 1 and command[0].lower().endswith(".lnk"):
+        if not os.path.isfile(command[0]):
+            return False
+        os.startfile(command[0])
+        return True
+
+    executable = command[0]
+    has_path = os.path.isabs(executable) or os.path.dirname(executable)
+    if has_path:
+        if not os.path.isfile(executable):
+            return False
+    elif shutil.which(executable) is None:
+        return False
+
+    subprocess.Popen(
+        command,
+        shell=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL
+    )
+    return True
+
+
+def _find_start_menu_application(app_name: str) -> dict | None:
+    result = subprocess.run(
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            _START_APPS_COMMAND,
+        ],
+        shell=False,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    entries = json.loads(result.stdout or "[]")
+    if isinstance(entries, dict):
+        entries = [entries]
+    if not isinstance(entries, list):
+        raise ValueError("Get-StartApps returned an invalid result.")
+
+    valid_entries = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("Name")
+        app_id = entry.get("AppID")
+        if not isinstance(name, str) or not name.strip():
+            continue
+        if not isinstance(app_id, str) or not app_id.strip():
+            continue
+        if any(
+            blocked in f"{name} {app_id}".casefold()
+            for blocked in ("uninstall", "remove", "repair")
+        ):
+            continue
+        valid_entries.append({
+            "Name": name.strip(),
+            "AppID": app_id.strip(),
+        })
+
+    requested = app_name.casefold()
+    for matcher in (
+        lambda name: name == requested,
+        lambda name: name.startswith(requested),
+        lambda name: requested in name,
+    ):
+        for entry in valid_entries:
+            if matcher(entry["Name"].casefold()):
+                return entry
+    return None
 
 
 # ==========================================================

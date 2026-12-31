@@ -95,6 +95,74 @@ class SafetyControlsTests(unittest.TestCase):
         self.assertEqual(confirmations, [("write_item", {"path": "notes.txt"})])
         self.assertEqual(calls, [])
 
+    def test_schema_enum_and_numeric_bounds_are_checked_before_confirmation(self):
+        confirmations = []
+        calls = []
+        self.registry.register(
+            definition(
+                "bounded_action",
+                permission="confirmation",
+                properties={
+                    "mode": {
+                        "type": "string",
+                        "enum": ["safe", "apply"],
+                    },
+                    "count": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 3,
+                    },
+                },
+                required=("mode", "count"),
+            ),
+            lambda **arguments: calls.append(arguments) or {"success": True},
+        )
+        executor = ToolExecutor(
+            self.registry,
+            confirmation_callback=lambda tool, arguments: confirmations.append(
+                (tool.name, arguments.copy())
+            ) or True,
+        )
+
+        invalid_enum = executor.execute(
+            "bounded_action",
+            {"mode": "unknown", "count": 2},
+        )
+        invalid_bound = executor.execute(
+            "bounded_action",
+            {"mode": "safe", "count": 4},
+        )
+
+        self.assertFalse(invalid_enum["success"])
+        self.assertFalse(invalid_bound["success"])
+        self.assertEqual(confirmations, [])
+        self.assertEqual(calls, [])
+
+    def test_each_confirmation_approves_only_one_invocation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            confirmations = []
+            calls = []
+            self.registry.register(
+                definition(
+                    "confirm_action",
+                    permission="confirmation",
+                ),
+                lambda: calls.append(True) or {"success": True},
+            )
+            executor = ToolExecutor(
+                self.registry,
+                confirmation_callback=lambda _tool, _arguments: confirmations.append(
+                    True
+                ) or True,
+                acting_lock=ActingLock(Path(directory) / "acting.lock"),
+            )
+
+            self.assertTrue(executor.execute("confirm_action", {})["success"])
+            self.assertTrue(executor.execute("confirm_action", {})["success"])
+
+            self.assertEqual(len(confirmations), 2)
+            self.assertEqual(len(calls), 2)
+
     def test_keyboard_submit_close_and_delete_keys_need_confirmation(self):
         calls = []
         self.registry.register(
@@ -127,6 +195,26 @@ class SafetyControlsTests(unittest.TestCase):
         self.assertTrue(press_result["requires_confirmation"])
         self.assertTrue(hotkey_result["requires_confirmation"])
         self.assertEqual(calls, [])
+
+    def test_closing_and_deleting_shortcuts_require_confirmation(self):
+        self.registry.register(
+            definition("hotkey", properties={"keys": {"type": "array"}}, required=("keys",)),
+            lambda keys: self.fail("Denied shortcut must not execute."),
+        )
+        executor = ToolExecutor(
+            self.registry,
+            confirmation_callback=lambda _definition, _arguments: False,
+        )
+
+        for keys in (
+            ["ctrl", "f4"],
+            ["ctrl", "shift", "w"],
+            ["ctrl", "x"],
+            ["ctrl", "enter"],
+        ):
+            with self.subTest(keys=keys):
+                result = executor.execute("hotkey", {"keys": keys})
+                self.assertTrue(result["requires_confirmation"])
 
     def test_chat_confirmation_displays_exact_arguments_and_waits_for_yes(self):
         action = definition(

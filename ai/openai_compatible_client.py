@@ -3,6 +3,7 @@ from typing import Any
 
 import httpx
 
+from .message_protocol import openai_messages
 from .model_provider import ProviderRequestError, ProviderResponse
 
 logger = logging.getLogger(__name__)
@@ -40,7 +41,7 @@ class OpenAICompatibleProvider:
     ) -> ProviderResponse:
         payload: dict[str, Any] = {
             "model": self.model,
-            "messages": messages,
+            "messages": openai_messages(messages),
             "temperature": self.temperature,
             "max_tokens": self.max_output_tokens,
         }
@@ -55,7 +56,10 @@ class OpenAICompatibleProvider:
             body = response.json()
         except httpx.HTTPStatusError as error:
             status_code = error.response.status_code
-            retryable = status_code == 429 or status_code >= 500
+            retryable = (
+                status_code in {400, 401, 408, 413, 429}
+                or status_code >= 500
+            )
             logger.warning(
                 "Provider request failed: provider=%s model=%s status=%d",
                 self.provider_id,

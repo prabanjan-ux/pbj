@@ -142,6 +142,35 @@ def get_current_directory() -> dict:
     return _result(True, "User home directory.", path=str(Path.home()))
 
 
+def read_file(path: str, max_bytes: int = 16384) -> dict:
+    try:
+        target = _resolve_path(path, must_exist=True)
+        if not target.is_file():
+            return _result(False, "The supplied path is not a file.")
+        if not 1 <= max_bytes <= 65536:
+            return _result(False, "max_bytes must be between 1 and 65536.")
+
+        with target.open("rb") as file:
+            content = file.read(max_bytes + 1)
+        if b"\x00" in content[:4096]:
+            return _result(False, "The supplied file is not a text file.")
+
+        truncated = len(content) > max_bytes
+        if truncated:
+            content = content[:max_bytes]
+        text = content.decode("utf-8-sig", errors="replace")
+        return _result(
+            True,
+            "File content read.",
+            path=str(target),
+            content=text,
+            truncated=truncated,
+            bytes_read=len(content),
+        )
+    except (OSError, ValueError, PermissionError) as exc:
+        return _result(False, str(exc))
+
+
 def search_files(
     query: str = "",
     directory: str = "~",

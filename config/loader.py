@@ -22,6 +22,7 @@ _REQUIRED_FIELDS = {
         "model": str,
         "timeout": int,
         "temperature": float,
+        "num_ctx": int,
     },
     "database": {
         "type": str,
@@ -39,6 +40,8 @@ _REQUIRED_FIELDS = {
     },
     "providers": {
         "order": list,
+        "planner_order": list,
+        "worker_order": list,
         "timeout": int,
         "max_output_tokens": int,
         "temperature": float,
@@ -75,18 +78,26 @@ def _validate_config(config: dict[str, Any]) -> None:
                 )
 
     providers = config["providers"]
-    if not providers["order"] or any(
-        not isinstance(name, str)
-        or name not in {"grok", "gemini", "ollama"}
-        for name in providers["order"]
-    ):
-        raise ValueError(
-            "providers.order must contain supported provider names."
-        )
-    if len(set(providers["order"])) != len(providers["order"]):
-        raise ValueError("providers.order cannot contain duplicates.")
-    if "ollama" not in providers["order"]:
-        raise ValueError("providers.order must include the Ollama fallback.")
+    for order_name in ("order", "planner_order", "worker_order"):
+        order = providers[order_name]
+        if not order or any(
+            not isinstance(name, str)
+            or name not in {"groq", "xai", "gemini", "ollama"}
+            for name in order
+        ):
+            raise ValueError(
+                f"providers.{order_name} must contain supported provider names."
+            )
+        if len(set(order)) != len(order):
+            raise ValueError(f"providers.{order_name} cannot contain duplicates.")
+        if "ollama" not in order:
+            raise ValueError(
+                f"providers.{order_name} must include the Ollama fallback."
+            )
+    if type(config["ollama"]["num_ctx"]) is not int or config["ollama"]["num_ctx"] <= 0:
+        raise ValueError("ollama.num_ctx must be a positive integer.")
+    if not 0 <= config["ollama"]["temperature"] <= 2:
+        raise ValueError("ollama.temperature must be between 0 and 2.")
     if (
         type(providers["timeout"]) not in {int, float}
         or providers["timeout"] <= 0

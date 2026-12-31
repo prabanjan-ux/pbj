@@ -9,6 +9,7 @@ OLLAMA_HOST = settings["ollama"]["host"]
 OLLAMA_MODEL = settings["ollama"]["model"]
 OLLAMA_TIMEOUT = settings["ollama"]["timeout"]
 OLLAMA_TEMPERATURE = settings["ollama"]["temperature"]
+OLLAMA_NUM_CTX = settings["ollama"]["num_ctx"]
 PROVIDER_SETTINGS = settings["providers"]
 
 DATABASE_NAME = settings["database"]["name"]
@@ -27,6 +28,7 @@ __all__ = [
     "LOG_LEVEL",
     "OLLAMA_HOST",
     "OLLAMA_MODEL",
+    "OLLAMA_NUM_CTX",
     "OLLAMA_TEMPERATURE",
     "OLLAMA_TIMEOUT",
     "PROVIDER_SETTINGS",

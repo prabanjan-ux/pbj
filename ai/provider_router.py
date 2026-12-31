@@ -10,6 +10,7 @@ import httpx
 from config import OLLAMA_MODEL, PROVIDER_SETTINGS
 from config.loader import BASE_DIR
 
+from .message_protocol import normalize_assistant_message, ollama_messages
 from .model_provider import (
     ModelProvider,
     ProviderRequestError,
@@ -39,7 +40,7 @@ class OllamaProvider:
     ) -> ProviderResponse:
         try:
             response = self._client.chat_with_tools(
-                messages,
+                ollama_messages(messages),
                 tools,
                 model=self.model,
                 tool_choice=tool_choice,
@@ -61,7 +62,7 @@ class OllamaProvider:
         return ProviderResponse(
             provider=self.provider_id,
             model=self.model,
-            message=message,
+            message=normalize_assistant_message(message),
             prompt_tokens=self._token_count(response.get("prompt_eval_count")),
             completion_tokens=self._token_count(response.get("eval_count")),
         )
@@ -98,15 +99,33 @@ class ProviderRouter:
         self._limits: dict[tuple[str, str], Mapping[str, Any]] = {}
         self._owns_quota_manager = quota_manager is None
 
-        grok_key_name = self._settings["grok"]["api_key_env"]
-        grok_key = self._environment.get(grok_key_name, "").strip()
+        grok_settings = self._settings["grok"]
+        grok_key = self._environment.get(
+            grok_settings["api_key_env"],
+            "",
+        ).strip()
+        selected_route = None
         if grok_key:
-            route_id = self._grok_route_id(grok_key)
-            route = self._settings["grok"][route_id]
-            provider = overrides.get(route_id)
+            if grok_key.startswith("gsk_"):
+                selected_route = "groq"
+            elif grok_key.startswith("xai-"):
+                selected_route = "xai"
+            else:
+                raise ValueError(
+                    "GROK_API_KEY must start with gsk_ or xai-."
+                )
+        elif self._environment.get("GROQ_API_KEY", "").strip():
+            grok_key = self._environment["GROQ_API_KEY"].strip()
+            selected_route = "groq"
+
+        for route_name in ("groq", "xai"):
+            if route_name != selected_route and route_name not in overrides:
+                continue
+            route = grok_settings[route_name]
+            provider = overrides.get(route_name)
             if provider is None:
                 provider = OpenAICompatibleProvider(
-                    provider_id=route_id,
+                    provider_id=route_name,
                     base_url=route["base_url"],
                     api_key=grok_key,
                     model=route["model"],
@@ -114,7 +133,7 @@ class ProviderRouter:
                     max_output_tokens=self._settings["max_output_tokens"],
                     temperature=self._settings["temperature"],
                 )
-            self._add_provider("grok", provider, route_id)
+            self._add_provider(route_name, provider, route_name)
 
         gemini_key_name = self._settings["gemini"]["api_key_env"]
         gemini_key = self._environment.get(gemini_key_name, "").strip()
@@ -166,13 +185,15 @@ class ProviderRouter:
         tools: list[dict[str, Any]] | None,
         model: str | None = None,
         tool_choice: str | dict[str, Any] | None = None,
+        provider_order: list[str] | None = None,
     ) -> dict[str, Any]:
         del model
         input_estimate = self.estimate_tokens(messages, tools)
         output_estimate = int(self._settings["max_output_tokens"])
         failures: list[str] = []
 
-        for alias in self._order:
+        order = self._provider_aliases(provider_order)
+        for alias in order:
             provider_id = self._aliases[alias]
             provider = self._providers[provider_id]
             reservation_id: int | None = None
@@ -223,7 +244,7 @@ class ProviderRouter:
             if response.completion_tokens is not None:
                 usage["completion_tokens"] = response.completion_tokens
             return {
-                "message": response.message,
+                "message": normalize_assistant_message(response.message),
                 "provider": response.provider,
                 "model": response.model,
                 "usage": usage,
@@ -239,6 +260,23 @@ class ProviderRouter:
         response = self.chat_with_tools(messages, tools=None)
         content = response["message"].get("content")
         return content if isinstance(content, str) else ""
+
+    def _provider_aliases(self, provider_order: list[str] | None) -> list[str]:
+        if provider_order is None:
+            return self._order
+        aliases = []
+        for provider in provider_order:
+            alias = provider if provider in self._aliases else next(
+                (
+                    candidate
+                    for candidate, provider_id in self._aliases.items()
+                    if provider_id == provider
+                ),
+                None,
+            )
+            if alias is not None and alias not in aliases:
+                aliases.append(alias)
+        return aliases
 
     def check_connection(self) -> bool:
         if any(alias != "ollama" for alias in self._order):
@@ -302,19 +340,9 @@ class ProviderRouter:
         alias: str,
         provider_id: str,
     ) -> Mapping[str, Any]:
-        if alias == "grok":
+        if alias in {"groq", "xai"}:
             return self._settings["grok"][provider_id]
         return self._settings[alias]
-
-    @staticmethod
-    def _grok_route_id(api_key: str) -> str:
-        if api_key.startswith("gsk_"):
-            return "groq"
-        if api_key.startswith("xai-"):
-            return "xai"
-        raise ValueError(
-            "GROK_API_KEY must be a Groq (gsk_) or xAI (xai-) key."
-        )
 
     @staticmethod
     def estimate_tokens(

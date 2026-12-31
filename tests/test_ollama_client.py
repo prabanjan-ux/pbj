@@ -8,7 +8,7 @@ from unittest.mock import patch
 import httpx
 
 from ai.ollama_client import OllamaClient
-from config import OLLAMA_TEMPERATURE
+from config import OLLAMA_NUM_CTX, OLLAMA_TEMPERATURE
 
 
 def _stream_response(chunks, status_code=200, headers=None):
@@ -68,7 +68,7 @@ class OllamaClientModelAvailabilityTests(unittest.TestCase):
         self.assertTrue(payload["stream"])
         self.assertEqual(payload["messages"], messages)
         self.assertEqual(payload["options"]["temperature"], OLLAMA_TEMPERATURE)
-        self.assertEqual(payload["options"]["num_ctx"], 4096)
+        self.assertEqual(payload["options"]["num_ctx"], OLLAMA_NUM_CTX)
         self.assertEqual(payload["options"]["num_predict"], 512)
         self.assertEqual(messages, [{"role": "user", "content": "Hello"}])
 
